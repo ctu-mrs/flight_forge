@@ -190,6 +190,20 @@ private:
 		{
 			FollowModelForgeStart();
 		}
+		if (!bMenuWorld)  // list_worlds: a ModelForge scene loading here is not ready for robots yet
+		{
+			bool          bReady = false;
+			const FString Folder = ModelForgeScene::SceneState(World, bReady);
+			if (Folder != ReportedModelForgeFolder || bReady != bReportedModelForgeReady)
+			{
+				ReportedModelForgeFolder = Folder;
+				bReportedModelForgeReady = bReady;
+				if (FSimServer* Server = GetServer())
+				{
+					Server->SetModelForgeScene(Folder, bReady);
+				}
+			}
+		}
 
 		if (bLockstep.load())
 		{
@@ -811,6 +825,9 @@ public:
 	}
 
 	bool bAwaitModelForgeStart = false;
+
+	FString ReportedModelForgeFolder;  // what the server was last told (SetModelForgeScene)
+	bool    bReportedModelForgeReady = false;
 
 	// robots start where ModelForge put the player, once its collision is there to stand on
 	void FollowModelForgeStart()

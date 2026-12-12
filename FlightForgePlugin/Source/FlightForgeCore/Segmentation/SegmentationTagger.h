@@ -89,8 +89,14 @@ public:
 	/** Stable per-actor instance id (starting at 1) shared by the SegId pass and the lidar labels; 0 stays "background". Any thread. */
 	uint32 GetOrAssignInstanceId(const AActor* Actor);
 
-	/** An explicit class (scene editor), else the rules', else the folder's, else 0. Any thread. */
+	/** An explicit class (scene editor), else the component's "class:<path>" tag, else the rules', else the folder's,
+	 * else 0. Any thread. */
 	int32 ClassOf(const AActor* Actor, const UPrimitiveComponent* Component) const;
+
+	/** The class a component tag "class:<path or id>" names (a path the tree lacks: its nearest ancestor there; 0 when
+	 * none): for meshes built at runtime, which have no asset path or folder (ModelForge's runtime-loaded scenes tag
+	 * their collision tiles so). Any thread. */
+	int32 ClassFromComponentTag(const UPrimitiveComponent* Component, FString* OutPath = nullptr) const;
 
 	/** A class the spawn config named for this actor; beats every rule. */
 	void SetExplicitClass(const AActor* Actor, int32 Class);
@@ -98,7 +104,7 @@ public:
 	/** 1..255 for a Nanite actor, 0 once they run out. */
 	uint8 GetOrAssignStencilSlot(const AActor* Actor);
 
-	/** Where ClassOf's answer came from: "explicit", "rule:<match>", "folder" or "" for unclassified. For the audit. */
+	/** Where ClassOf's answer came from: "explicit", "tag:<path>", "rule:<match>", "folder" or "" for unclassified. For the audit. */
 	FString ClassSourceOf(const AActor* Actor, const UPrimitiveComponent* Component) const;
 
 	static FString MeshAssetPath(const UPrimitiveComponent* Component);

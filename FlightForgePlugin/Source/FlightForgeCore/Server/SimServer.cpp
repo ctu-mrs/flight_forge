@@ -405,6 +405,13 @@ void FSimServer::AttachGameMode(AFlightForgeGameModeBase* InGameMode)
 	++AttachCount;
 }
 
+void FSimServer::SetModelForgeScene(const FString& Folder, const bool bReady)
+{
+	std::lock_guard<std::mutex> Lock(GameModeMutex);
+	ModelForgeFolder = Folder;
+	bModelForgeReady = bReady;
+}
+
 void FSimServer::FailWorldSwitch(const FString& Error)
 {
 	std::lock_guard<std::mutex> Lock(GameModeMutex);
@@ -424,6 +431,8 @@ void FSimServer::DetachGameMode(AFlightForgeGameModeBase* InGameMode, TFunctionR
 		}
 		AttachedGameMode = nullptr;
 		AttachedWorld.Empty();
+		ModelForgeFolder.Empty();
+		bModelForgeReady = false;
 	}
 
 	while (GameModeInFlight > 0)

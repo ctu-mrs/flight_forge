@@ -96,6 +96,10 @@ IMPLEMENT_MATERIAL_SHADER_TYPE(, FSegIdPS, TEXT("/FlightForgePlugin/SegIdPixelSh
 
 /* //} */
 
+static TAutoConsoleVariable<int32> CVarSegIdOwnDepth(TEXT("FlightForge.SegId.OwnDepth"), 1,
+                                                     TEXT("1: the id pass depth-tests and writes into its own copy of the scene depth (meshes outside the depth "
+                                                          "pass sort among themselves); 0: read-only against the scene depth"));
+
 /* FSegIdMeshProcessor //{ */
 
 class FSegIdMeshProcessor : public FMeshPassProcessor
@@ -104,9 +108,17 @@ public:
 	FSegIdMeshProcessor(const FScene* InScene, const FSceneView* InView, FMeshPassDrawListContext* InDrawListContext)
 	    : FMeshPassProcessor(TEXT("FlightForgeSegId"), InScene, InView->GetFeatureLevel(), InView, InDrawListContext)
 	{
-		// read-only test against the scene depth: everything the base pass rendered
-		// occludes the ids, including geometry this pass does not draw
-		RenderState.SetDepthStencilState(TStaticDepthStencilState<false, CF_DepthNearOrEqual>::GetRHI());
+		// test against the scene depth: everything the base pass rendered occludes the ids, including geometry this pass
+		// does not draw; with FlightForge.SegId.OwnDepth the pass writes into its own copy of it, so meshes that are not
+		// in the depth pass (runtime collision with class tags, e.g. ModelForge scenes) occlude each other too
+		if (CVarSegIdOwnDepth.GetValueOnRenderThread() != 0)
+		{
+			RenderState.SetDepthStencilState(TStaticDepthStencilState<true, CF_DepthNearOrEqual>::GetRHI());
+		}
+		else
+		{
+			RenderState.SetDepthStencilState(TStaticDepthStencilState<false, CF_DepthNearOrEqual>::GetRHI());
+		}
 		RenderState.SetBlendState(TStaticBlendState<>::GetRHI());
 	}
 
@@ -486,7 +498,17 @@ void FSegIdViewExtension::PrePostProcessPass_RenderThread(FRDGBuilder& GraphBuil
 	PassParameters->Scene            = GetSceneUniformBufferRef(GraphBuilder, InView);
 	PassParameters->RenderTargets[0] = FRenderTargetBinding(IdTexture, ERenderTargetLoadAction::EClear);
 
-	if (SceneDepth)
+	if (SceneDepth && CVarSegIdOwnDepth.GetValueOnRenderThread() != 0)
+	{
+		const FRDGTextureDesc& SD = SceneDepth->Desc;
+		FRDGTextureRef OwnDepth = GraphBuilder.CreateTexture(
+		    FRDGTextureDesc::Create2D(SD.Extent, SD.Format, SD.ClearValue, TexCreate_DepthStencilTargetable | TexCreate_ShaderResource),
+		    TEXT("FlightForge.SegIdDepth"));
+		AddCopyTexturePass(GraphBuilder, SceneDepth, OwnDepth);
+		PassParameters->RenderTargets.DepthStencil =
+		    FDepthStencilBinding(OwnDepth, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthWrite_StencilRead);
+	}
+	else if (SceneDepth)
 	{
 		PassParameters->RenderTargets.DepthStencil =
 		    FDepthStencilBinding(SceneDepth, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilRead);
