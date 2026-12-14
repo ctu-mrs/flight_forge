@@ -31,6 +31,8 @@ class USpringArmComponent;
 class UCameraComponent;
 class USceneCaptureComponent2D;
 class UTextureRenderTarget2D;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
 
 enum DroneFrame
 {
@@ -39,6 +41,18 @@ enum DroneFrame
   Agile,
   Robofly
 };
+
+/* FPropellerSpin //{ */
+
+struct FPropellerSpin
+{
+  UStaticMeshComponent* Component = nullptr;
+  FVector               Axis      = FVector::UpVector;  // local, as Tick's AddLocalRotation turns it
+  double                RateRadS  = 0.0;
+  FTransform            End;                            // component-to-world at the end of the tick
+};
+
+/* //} */
 
 class FramePropellersTransform
 {
@@ -80,6 +94,41 @@ public:
 
   // rad/s about each link's +z in AllPropellers() order; empty restores the default spin
   bool SetPropellerSpeeds(const std::vector<double>& Speeds, int32& OutCount);
+
+  // about an x500's hover: without a dynamics client the true rate is unknown
+  static constexpr double DefaultSpinRadS = 450.0;
+
+  // the wire's rates: a client's, else the default once the spawn delay is over, else none
+  TArray<double> ActivePropellerSpeeds() const;
+
+  // returns how many propellers only the Blueprint knows the rate of
+  int32 GetSpinningPropellers(TArray<FPropellerSpin>& Out) const;
+
+  static FTransform PropellerSubPose(const FPropellerSpin& Spin, double SecondsBeforeEnd);
+
+  // render-only, so physics keeps the end pose; 0 s restores it bit-exactly
+  static void PosePropeller(const FPropellerSpin& Spin, double SecondsBeforeEnd);
+
+  /* propeller colour //{ */
+
+  // linear RGB
+  static constexpr FLinearColor DefaultPropellerColor{1.0f, 0.6f, 0.0f};
+
+  // game thread; survives frame and model changes
+  void SetPropellerColor(const FLinearColor& Color);
+
+  FLinearColor PropellerColor = DefaultPropellerColor;
+
+  UPROPERTY()
+  TObjectPtr<UMaterialInterface> PropellerBaseMaterial;
+
+  // one instance for every propeller, so a recolour is one parameter write
+  UPROPERTY()
+  TObjectPtr<UMaterialInstanceDynamic> PropellerMaterial;
+
+  void ApplyPropellerColor();
+
+  /* //} */
 
   ARobotPawn();
 
@@ -177,11 +226,14 @@ public:
 
   std::atomic<bool> uav_crashed_{false};
 
+  // BP_DronePawn's own spin, cleared whenever C++ spins the propellers
   UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FlightForge|Drone")
   bool propellers_rotate = false;
 
   // rad/s per propeller once a client has taken control; empty means the default spin
   TArray<double> PropellerSpeeds;
+
+  bool bDefaultSpin = false;
 
   FTimerHandle TimerHandle_Disabled_Physics;
 

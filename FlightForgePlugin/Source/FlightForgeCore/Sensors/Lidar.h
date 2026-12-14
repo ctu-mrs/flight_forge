@@ -7,9 +7,11 @@
 #include "Sensor.h"
 #include "FlightForgeCore/Instruction.h"
 #include "FlightForgeCore/LivoxPattern.h"
+#include "LidarEnvironment.h"
 #include "Lidar.generated.h"
 
 class USceneCaptureComponent2D;
+class USkyControl;
 class UTextureRenderTarget2D;
 struct FLidarGpuRequest;
 
@@ -56,6 +58,8 @@ struct FLidarConfig
 	bool SemanticSegmentation;
 
 	ELidarBackend Backend = ELidarBackend::Auto;
+
+	FLidarEnvironmentConfig Environment;
 };
 
 /* FLivoxCursor //{ */
@@ -72,6 +76,7 @@ struct FLivoxCursor
 	double     LastTime   = -1.0;  // world seconds; <0 until the first slice
 	FTransform LastPose;           // lidar pose at LastTime, for intra-slice interpolation
 	bool       bPoseValid = false;
+	int32      SliceStart = 0;     // pattern index of the last slice's first ray
 };
 
 //}
@@ -162,6 +167,9 @@ protected:
 
 	TSharedPtr<const TArray<FVector4f>, ESPMode::ThreadSafe> RasterRays();
 
+	// weather and sun on a finished scan; before it is cached, so a reused scan keeps its noise
+	void ApplyEnvironment(FLidarScan& Out);
+
 	void Label(FLidarScan& Out, const std::vector<const AActor*>& HitActors, const std::vector<const UPrimitiveComponent*>& HitComponents) const;
 
 	// game thread
@@ -216,6 +224,8 @@ protected:
 	static int MaterialIntensity(const FString& PhysMatName);
 
 	FLivoxCursor LivoxCursor;
+
+	TWeakObjectPtr<USkyControl> SkyControl;
 
 	std::unique_ptr<FCriticalSection> LidarHitsCriticalSection;
 

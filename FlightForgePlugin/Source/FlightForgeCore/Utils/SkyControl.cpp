@@ -216,6 +216,71 @@ bool USkyControl::SetDaytimeAnimated(const bool bAnimate, FString& Error)
 
 /* //} */
 
+/* FindSun() //{ */
+
+UDirectionalLightComponent* USkyControl::FindSun() const
+{
+	const UWorld* World = GetWorld();
+
+	UDirectionalLightComponent* Found = nullptr;
+	for (TObjectIterator<UDirectionalLightComponent> It; It; ++It)
+	{
+		if (It->GetWorld() != World || !It->IsRegistered())
+		{
+			continue;
+		}
+		const bool bAtmosphereSun = It->IsUsedAsAtmosphereSunLight() && It->GetAtmosphereSunLightIndex() == 0;
+		if (!Found || bAtmosphereSun || (!Found->IsUsedAsAtmosphereSunLight() && It->Intensity > Found->Intensity))
+		{
+			Found = *It;
+			if (bAtmosphereSun)
+			{
+				break;
+			}
+		}
+	}
+	return Found;
+}
+
+/* //} */
+
+/* snapshot //{ */
+
+void USkyControl::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	bStarted = true;
+}
+
+TStatId USkyControl::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(USkyControl, STATGROUP_Tickables);
+}
+
+void USkyControl::Tick(float DeltaTime)
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (!SnapshotSun.IsValid() && Now >= NextSunSearch)
+	{
+		SnapshotSun   = FindSun();
+		NextSunSearch = Now + 2.0;
+	}
+
+	const UDirectionalLightComponent* Light = SnapshotSun.Get();
+	const bool bLit = Light && Light->IsVisible() && Light->bAffectsWorld && Light->Intensity > 0.0f;
+
+	FScopeLock Lock(&SnapshotLock);
+	Current.ToSun = bLit ? -Light->GetForwardVector() : FVector::ZeroVector;
+}
+
+FSkySnapshot USkyControl::Snapshot() const
+{
+	FScopeLock Lock(&SnapshotLock);
+	return Current;
+}
+
+/* //} */
+
 /* LightsReachCameras() //{ */
 
 bool USkyControl::LightsReachCameras(FString& Error)
@@ -226,29 +291,11 @@ bool USkyControl::LightsReachCameras(FString& Error)
 	{
 		Baseline.bTaken = true;
 
-		UDirectionalLightComponent* Sun = nullptr;
-		for (TObjectIterator<UDirectionalLightComponent> It; It; ++It)
+		if (UDirectionalLightComponent* Found = FindSun())
 		{
-			if (It->GetWorld() != World || !It->IsRegistered())
-			{
-				continue;
-			}
-			const bool bAtmosphereSun = It->IsUsedAsAtmosphereSunLight() && It->GetAtmosphereSunLightIndex() == 0;
-			if (!Sun || bAtmosphereSun || (!Sun->IsUsedAsAtmosphereSunLight() && It->Intensity > Sun->Intensity))
-			{
-				Sun = *It;
-				if (bAtmosphereSun)
-				{
-					break;
-				}
-			}
-		}
-
-		if (Sun)
-		{
-			Baseline.Sun          = Sun;
-			Baseline.SunRotation  = Sun->GetComponentRotation();
-			Baseline.SunIntensity = Sun->Intensity;
+			Baseline.Sun          = Found;
+			Baseline.SunRotation  = Found->GetComponentRotation();
+			Baseline.SunIntensity = Found->Intensity;
 		}
 
 		for (TObjectIterator<USkyLightComponent> It; It; ++It)
@@ -429,6 +476,10 @@ bool USkyControl::SetWeather(const int32 Weather, FString& Error)
 	// a random variation would wander off the asked weather
 	SetBool(WeatherActor, TEXT("Use Random Weather Variation"), false);
 	WeatherActor->ProcessEvent(ChangeWeather, Params.GetStructMemory());
+	{
+		FScopeLock Lock(&SnapshotLock);
+		Current.Weather = Weather;
+	}
 	UE_LOG(LogTemp, Display, TEXT("FlightForge sky: weather %s through %s"), *PresetName, *WeatherActor->GetClass()->GetName());
 	return true;
 }

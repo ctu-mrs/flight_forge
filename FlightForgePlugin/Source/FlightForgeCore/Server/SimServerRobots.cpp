@@ -104,6 +104,11 @@ bool ReadState(const ffw::RobotState* State, const ARobotPawn& Pawn, FBaseReques
 	return true;
 }
 
+FLinearColor WireColor(const ffw::Vec3f& Color)
+{
+	return FLinearColor(FMath::Max(Color.x(), 0.0f), FMath::Max(Color.y(), 0.0f), FMath::Max(Color.z(), 0.0f));
+}
+
 // game thread
 void ApplyState(ARobotPawn& Pawn, const FBaseRequest& State, const bool bCollide, FHitResult& OutHit)
 {
@@ -169,12 +174,17 @@ void FSimServer::SpawnRobot(const ffw::Request& Request, FWireReply& Reply)
 		return;
 	}
 
-	const FTransform Transform = FWireFrame::FromGroundPose(Ask->pose(), GameMode->GetGroundOrigin());
+	const FTransform   Transform      = FWireFrame::FromGroundPose(Ask->pose(), GameMode->GetGroundOrigin());
+	const FLinearColor PropellerColor = Ask->propeller_color() ? WireColor(*Ask->propeller_color()) : ARobotPawn::DefaultPropellerColor;
 
 	int32 RobotId = -1;
 	RunOnGameThread(*GameMode.GameMode, [&](AFlightForgeGameModeBase& Mode) {
-		const ARobotPawn* Pawn = Mode.SpawnRobot(Transform, Name, Label);
-		RobotId                = Pawn ? Pawn->RobotId : -1;
+		ARobotPawn* Pawn = Mode.SpawnRobot(Transform, Name, Label);
+		if (Pawn)
+		{
+			Pawn->SetPropellerColor(PropellerColor);
+		}
+		RobotId = Pawn ? Pawn->RobotId : -1;
 	});
 
 	if (RobotId < 0)
@@ -533,6 +543,24 @@ void FSimServer::SetMoveLineVisible(const ffw::Request& Request, FWireReply& Rep
 	{
 		Robot->DrawMovementLine = Request.body_as_SetMoveLineVisibleRequest()->visible();
 	}
+}
+
+void FSimServer::SetPropellerColor(const ffw::Request& Request, FWireReply& Reply)
+{
+	const ffw::SetPropellerColorRequest* Ask   = Request.body_as_SetPropellerColorRequest();
+	const FRobotLease                    Robot = LeaseRobot(Request, Reply);
+	if (!Robot)
+	{
+		return;
+	}
+	if (!Ask->color())
+	{
+		Reply.Fail(TEXT("set_propeller_color needs a color"));
+		return;
+	}
+
+	const FLinearColor Color = WireColor(*Ask->color());
+	RunOnGameThread(*Robot.Pawn, [Color](ARobotPawn& Pawn) { Pawn.SetPropellerColor(Color); });
 }
 
 /* //} */

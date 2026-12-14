@@ -220,6 +220,7 @@ private:
 	void GetCollision(const flightforge::wire::Request& Request, FWireReply& Reply);
 	void GetMoveLineVisible(const flightforge::wire::Request& Request, FWireReply& Reply);
 	void SetMoveLineVisible(const flightforge::wire::Request& Request, FWireReply& Reply);
+	void SetPropellerColor(const flightforge::wire::Request& Request, FWireReply& Reply);
 
 	void AddSensor(const flightforge::wire::Request& Request, FWireReply& Reply);
 	void RemoveSensor(const flightforge::wire::Request& Request, FWireReply& Reply);

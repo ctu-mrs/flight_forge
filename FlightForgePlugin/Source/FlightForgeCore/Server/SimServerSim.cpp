@@ -16,7 +16,7 @@
 #include "FlightForgeCore/Sensors/SensorWire.h"
 
 static constexpr uint16 ApiMajor = 1;
-static constexpr uint16 ApiMinor = 8;
+static constexpr uint16 ApiMinor = 10;
 
 /* connection //{ */
 
@@ -388,15 +388,18 @@ void FSimServer::GetDaytime(const ffw::Request& Request, FWireReply& Reply)
 	bool    bAnimated = false;
 	FString Sky;
 	FString Error;
+	int32   Weather = 0;
 	RunOnGameThread(*GameMode.GameMode, [&](AFlightForgeGameModeBase& Mode) {
-		bOk = Mode.GetWorld()->GetSubsystem<USkyControl>()->GetDaytime(Hours, bAnimated, Sky, Error);
+		USkyControl* Control = Mode.GetWorld()->GetSubsystem<USkyControl>();
+		bOk                  = Control->GetDaytime(Hours, bAnimated, Sky, Error);
+		Weather              = Control->Snapshot().Weather;
 	});
 	if (!bOk)
 	{
 		Reply.Fail(Error.IsEmpty() ? TEXT("get_daytime did not run on the game thread") : Error);
 		return;
 	}
-	Reply.Set(ffw::CreateGetDaytimeResponse(Reply.Builder, Hours, bAnimated, Reply.String(Sky)));
+	Reply.Set(ffw::CreateGetDaytimeResponse(Reply.Builder, Hours, bAnimated, Reply.String(Sky), static_cast<ffw::Weather>(Weather)));
 }
 
 void FSimServer::GetViewportImage(const ffw::Request& Request, FWireReply& Reply)

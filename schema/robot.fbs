@@ -33,6 +33,7 @@ table SpawnRobotRequest {
   description_yaml: string;
   pose: Pose;
   label: string;  // the client's instance name, e.g. uav1; may be empty
+  propeller_color: Vec3f;  // linear RGB 0..1, absent means the default yellow
 }
 
 table SpawnRobotResponse {
@@ -143,4 +144,9 @@ table GetMoveLineVisibleResponse {
 
 table SetMoveLineVisibleRequest {
   visible: bool;
+}
+
+// every propeller of the robot, linear RGB 0..1; segmentation ids do not change
+table SetPropellerColorRequest {
+  color: Vec3f;
 }

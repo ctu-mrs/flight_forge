@@ -2,16 +2,20 @@
 
 #include "/Engine/Private/Common.ush"
 
-Texture2D<float4>         InputTexture;
-RWTexture2D<float4>       StateTexture;      // x reference log, y/z low-pass stages, w last output
+Texture2D<float4>         InputTexture;      // rgb linear radiance, a scene depth in cm; Size * Supersample
+RWTexture2D<float2>       PrepOutput;
+Texture2D<float2>         PrepTexture;       // x pixel-area luminance, y mean inverse depth in 1/cm
+RWTexture2D<float4>       StateTexture;      // x reference log, y/z low-pass stages, w last log input
 RWTexture2D<uint>         LastEventTexture;  // microseconds, wrapping
 RWStructuredBuffer<uint2> EventBuffer;       // x: px | py << 16 | polarity << 31, y: microseconds after frame start
-RWStructuredBuffer<uint>  HeaderBuffer;      // 0 events the pixels fired, 1 max |dL| as float bits, 2 events delivered
+RWStructuredBuffer<uint>  HeaderBuffer;      // 0 events the pixels fired, 1 max |dL| as float bits, 2 events delivered; summed over sub-frames
+RWStructuredBuffer<uint>  CountBuffer;       // events this sub-frame fired, which its thinning is against
 
 int2  Size;
 float Dt;
 uint  BaseUs;
 uint  DtUs;
+uint  SubOffsetUs;
 uint  MaxEvents;
 uint  FrameIndex;
 uint  Seed;
@@ -28,6 +32,19 @@ float LeakRateHz;
 float ShotNoiseRateHz;
 float HotPixelFraction;
 float LogEps;
+
+uint  Supersample;
+float InvArea;
+
+// current camera ray (1, a, b) to the previous camera's frame: q = Rows * ray + FlowT * inverse depth
+float3 FlowRowX;
+float3 FlowRowY;
+float3 FlowRowZ;
+float3 FlowT;
+float  FocalPx;
+float  InvFocalPx;
+float2 Principal;
+uint   FlowMaxSamples;
 
 /* hashing //{ */
 
@@ -105,6 +122,50 @@ uint OffsetUs(float Frac)
 
 //}
 
+/* BilinearLuma() / FlowStart() //{ */
+
+float BilinearLuma(float2 Pos)
+{
+	precise float2 C  = clamp(Pos, float2(0.0, 0.0), float2(Size - 1));
+	precise float2 F0 = floor(C);
+	precise float2 T  = C - F0;
+	const int2     A  = int2(F0);
+	const int2     B  = min(A + 1, Size - 1);
+
+	const float   V00 = PrepTexture.Load(int3(A.x, A.y, 0)).x;
+	const float   V10 = PrepTexture.Load(int3(B.x, A.y, 0)).x;
+	const float   V01 = PrepTexture.Load(int3(A.x, B.y, 0)).x;
+	const float   V11 = PrepTexture.Load(int3(B.x, B.y, 0)).x;
+	precise float Top = V00 + (V10 - V00) * T.x;
+	precise float Bot = V01 + (V11 - V01) * T.x;
+	precise float Out = Top + (Bot - Top) * T.y;
+	return Out;
+}
+
+// where the previous capture's content of this pixel sits now, taking the flow at this pixel for the whole path
+bool FlowStart(uint2 P, float InvZ, out float2 Start)
+{
+	precise float Ax = (float(P.x) + 0.5 - Principal.x) * InvFocalPx;
+	precise float Ay = (Principal.y - (float(P.y) + 0.5)) * InvFocalPx;
+	precise float Qx = FlowRowX.x + FlowRowX.y * Ax + FlowRowX.z * Ay + FlowT.x * InvZ;
+	precise float Qy = FlowRowY.x + FlowRowY.y * Ax + FlowRowY.z * Ay + FlowT.y * InvZ;
+	precise float Qz = FlowRowZ.x + FlowRowZ.y * Ax + FlowRowZ.z * Ay + FlowT.z * InvZ;
+	Start = float2(0.0, 0.0);
+	if (!(Qx > 0.05))
+	{
+		return false;
+	}
+	precise float R     = DetRcp(Qx);
+	precise float PrevX = Principal.x + FocalPx * Qy * R - 0.5;
+	precise float PrevY = Principal.y - FocalPx * Qz * R - 0.5;
+	precise float Sx    = float(P.x) + (float(P.x) - PrevX);
+	precise float Sy    = float(P.y) + (float(P.y) - PrevY);
+	Start               = float2(Sx, Sy);
+	return Sx >= -0.5 && Sy >= -0.5 && Sx <= float(Size.x) - 0.5 && Sy <= float(Size.y) - 0.5;
+}
+
+//}
+
 /* Emit() //{ */
 
 // the readout thins a frame past its budget uniformly, so a burst loses density, not whole tiles
@@ -117,91 +178,31 @@ void Emit(uint2 P, uint PixelKey, bool bPositive, uint Offset, uint Count, inout
 		InterlockedAdd(HeaderBuffer[2], 1u, Index);
 		if (Index < MaxEvents)
 		{
-			EventBuffer[Index] = uint2(P.x | (P.y << 16) | (bPositive ? 0x80000000u : 0u), Offset);
+			EventBuffer[Index] = uint2(P.x | (P.y << 16) | (bPositive ? 0x80000000u : 0u), SubOffsetUs + Offset);
 		}
 	}
 	Ordinal++;
 }
 
-//}
+/* CrossSegment() //{ */
 
-/* MainCS() //{ */
-
-// dispatched twice per frame: bCountOnly sizes the frame without touching state, then the real pass emits
-[numthreads(8, 8, 1)]
-void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+// threshold crossings while the filtered log goes from LA to LB over [S0, S0 + Span] of the frame
+void CrossSegment(uint2 P, uint PixelKey, uint Count, float LA, float LB, float S0, float Span, float Cpos, float Cneg, uint MaxPerPixel, inout float Ref,
+                  inout uint LastEv, inout uint Emitted, inout uint Ordinal)
 {
-	const uint2 P = DispatchThreadId.xy;
-	if (any(P >= uint2(Size)))
-	{
-		return;
-	}
-
-	const float3  Rgb     = InputTexture.Load(int3(P, 0)).rgb;
-	precise float I       = max(0.2126 * Rgb.r + 0.7152 * Rgb.g + 0.0722 * Rgb.b, 0.0);
-	precise float Inten01 = saturate(I);
-	precise float L       = DetLog(I + LogEps);
-
-	if (bSeedState != 0u)
-	{
-		if (bCountOnly == 0u)
-		{
-			StateTexture[P]     = float4(L, L, L, L);
-			LastEventTexture[P] = BaseUs - RefractoryUs;
-		}
-		return;
-	}
-
-	const uint PixelKey = P.x + P.y * 65536u;
-	const uint Count    = bCountOnly != 0u ? 0u : HeaderBuffer[0];
-	uint       Ordinal  = 0u;
-
-	const float4  State = StateTexture[P];
-	precise float Ref   = State.x;
-	precise float Lp1   = State.y;
-	precise float Lp2   = State.z;
-	const float   LPrev = State.w;
-
-	// photoreceptor bandwidth falls with illumination: two cascaded first-order stages
-	if (CutoffHz > 0.0)
-	{
-		precise float Alpha = 1.0 - DetExp(-6.283185307 * CutoffHz * (0.05 + 0.95 * Inten01) * Dt);
-		Lp1 = Lp1 + Alpha * (L - Lp1);
-		Lp2 = Lp2 + Alpha * (Lp1 - Lp2);
-	}
-	else
-	{
-		Lp1 = L;
-		Lp2 = L;
-	}
-	const float LCur = Lp2;
-
-	// the leak drags the reference down so ON events fire at the leak rate
-	Ref = Ref - LeakRateHz * ThresholdPos * Dt * (0.9 + 0.2 * Hash01(PixelKey, Seed, 1u));
-
-	precise float Cpos = max(ThresholdPos + ThresholdSigma * Gaussian(PixelKey, Seed, 2u), 0.01);
-	precise float Cneg = max(ThresholdNeg + ThresholdSigma * Gaussian(PixelKey, Seed, 3u), 0.01);
-
-	uint LastEv = LastEventTexture[P];
-
-	precise float dL = LCur - LPrev;
-
-	// a burst cannot outrun the refractory period; past that the pixel just resets
-	const uint MaxPerPixel = min(64u, RefractoryUs > 0u ? DtUs / RefractoryUs + 1u : 64u);
-	uint       Emitted     = 0u;
-
+	precise float dL = LB - LA;
 	if (dL > 0.0)
 	{
 		precise float InvDl = DetRcp(dL);
 		while (Emitted < MaxPerPixel)
 		{
 			precise float Next = Ref + Cpos;
-			if (Next > LCur)
+			if (Next > LB)
 			{
 				break;
 			}
 			Ref                = Next;
-			precise float Frac = saturate((Ref - LPrev) * InvDl);
+			precise float Frac = S0 + saturate((Ref - LA) * InvDl) * Span;
 			const uint    Off  = OffsetUs(Frac);
 			const uint    TUs  = BaseUs + Off;
 			if (TUs - LastEv >= RefractoryUs)
@@ -218,12 +219,12 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 		while (Emitted < MaxPerPixel)
 		{
 			precise float Next = Ref - Cneg;
-			if (Next < LCur)
+			if (Next < LB)
 			{
 				break;
 			}
 			Ref                = Next;
-			precise float Frac = saturate((LPrev - Ref) * InvDl);
+			precise float Frac = S0 + saturate((LA - Ref) * InvDl) * Span;
 			const uint    Off  = OffsetUs(Frac);
 			const uint    TUs  = BaseUs + Off;
 			if (TUs - LastEv >= RefractoryUs)
@@ -234,6 +235,143 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 			Emitted++;
 		}
 	}
+}
+
+//}
+
+/* PrepCS() //{ */
+
+// a pixel integrates light over its area: box-average the supersampled radiance before the log
+[numthreads(8, 8, 1)]
+void PrepCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+{
+	const uint2 P = DispatchThreadId.xy;
+	if (any(P >= uint2(Size)))
+	{
+		return;
+	}
+
+	precise float SumI    = 0.0;
+	precise float SumInvZ = 0.0;
+	const uint2   Base    = P * Supersample;
+	for (uint j = 0u; j < Supersample; ++j)
+	{
+		for (uint i = 0u; i < Supersample; ++i)
+		{
+			const float4  S = InputTexture.Load(int3(Base + uint2(i, j), 0));
+			precise float I = max(0.2126 * S.r + 0.7152 * S.g + 0.0722 * S.b, 0.0);
+			SumI            = SumI + I;
+			SumInvZ         = SumInvZ + DetRcp(clamp(S.a, 1.0, 1e7));
+		}
+	}
+	PrepOutput[P] = float2(SumI * InvArea, SumInvZ * InvArea);
+}
+
+//}
+
+/* MainCS() //{ */
+
+// dispatched twice per frame: bCountOnly sizes the frame without touching state, then the real pass emits
+[numthreads(8, 8, 1)]
+void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+{
+	const uint2 P = DispatchThreadId.xy;
+	if (any(P >= uint2(Size)))
+	{
+		return;
+	}
+
+	const float2  Prep    = PrepTexture.Load(int3(P, 0));
+	precise float I       = Prep.x;
+	precise float Inten01 = saturate(I);
+	precise float L       = DetLog(I + LogEps);
+
+	if (bSeedState != 0u)
+	{
+		if (bCountOnly == 0u)
+		{
+			StateTexture[P]     = float4(L, L, L, L);
+			LastEventTexture[P] = BaseUs - RefractoryUs;
+		}
+		return;
+	}
+
+	const uint PixelKey = P.x + P.y * 65536u;
+	const uint Count    = bCountOnly != 0u ? 0u : CountBuffer[0];
+	uint       Ordinal  = 0u;
+
+	const float4  State    = StateTexture[P];
+	precise float Ref      = State.x;
+	precise float Lp1      = State.y;
+	precise float Lp2      = State.z;
+	const float   LRawPrev = State.w;
+	const float   LStart   = Lp2;
+
+	// the leak drags the reference down so ON events fire at the leak rate
+	Ref = Ref - LeakRateHz * ThresholdPos * Dt * (0.9 + 0.2 * Hash01(PixelKey, Seed, 1u));
+
+	precise float Cpos = max(ThresholdPos + ThresholdSigma * Gaussian(PixelKey, Seed, 2u), 0.01);
+	precise float Cneg = max(ThresholdNeg + ThresholdSigma * Gaussian(PixelKey, Seed, 3u), 0.01);
+
+	uint LastEv = LastEventTexture[P];
+
+	// a burst cannot outrun the refractory period; past that the pixel just resets
+	const uint MaxPerPixel = min(64u, RefractoryUs > 0u ? DtUs / RefractoryUs + 1u : 64u);
+	uint       Emitted     = 0u;
+
+	// the pixel's input over the frame is the current image along its motion path, one sample per pixel crossed
+	uint   M     = 1u;
+	float2 Start = float2(P);
+	if (FlowMaxSamples > 1u && FlowStart(P, Prep.y, Start))
+	{
+		precise float D = min(max(abs(float(P.x) - Start.x), abs(float(P.y) - Start.y)), float(FlowMaxSamples));
+		M               = max(uint(ceil(D)), 1u);
+		if (M > 1u)
+		{
+			// occlusion or independent motion: the path does not start where the pixel was
+			precise float L0 = DetLog(BilinearLuma(Start) + LogEps);
+			if (abs(L0 - LRawPrev) > Cpos + Cneg)
+			{
+				M = 1u;
+			}
+		}
+	}
+
+	precise float InvM  = M > 1u ? DetRcp(float(M)) : 1.0;
+	precise float SubDt = Dt * InvM;
+	const float2  Path  = float2(P) - Start;
+
+	for (uint m = 1u; m <= M; ++m)
+	{
+		precise float S0 = float(m - 1u) * InvM;
+		precise float Im = I;
+		precise float Lm = L;
+		if (m < M)
+		{
+			precise float  S   = float(m) * InvM;
+			precise float2 Pos = Start + Path * S;
+			Im                 = BilinearLuma(Pos);
+			Lm                 = DetLog(Im + LogEps);
+		}
+
+		const float LA = Lp2;
+		// photoreceptor bandwidth falls with illumination: two cascaded first-order stages
+		if (CutoffHz > 0.0)
+		{
+			precise float Alpha = 1.0 - DetExp(-6.283185307 * CutoffHz * (0.05 + 0.95 * saturate(Im)) * SubDt);
+			Lp1                 = Lp1 + Alpha * (Lm - Lp1);
+			Lp2                 = Lp2 + Alpha * (Lp1 - Lp2);
+		}
+		else
+		{
+			Lp1 = Lm;
+			Lp2 = Lm;
+		}
+
+		CrossSegment(P, PixelKey, Count, LA, Lp2, S0, InvM, Cpos, Cneg, MaxPerPixel, Ref, LastEv, Emitted, Ordinal);
+	}
+	const float LCur = Lp2;
+	precise float dL = LCur - LStart;
 
 	if (Emitted >= MaxPerPixel)
 	{
@@ -274,13 +412,14 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 	{
 		if (Ordinal > 0u)
 		{
+			InterlockedAdd(CountBuffer[0], Ordinal);
 			InterlockedAdd(HeaderBuffer[0], Ordinal);
 		}
 		return;
 	}
 
 	InterlockedMax(HeaderBuffer[1], asuint(abs(dL)));
-	StateTexture[P]     = float4(Ref, Lp1, Lp2, LCur);
+	StateTexture[P]     = float4(Ref, Lp1, Lp2, L);
 	LastEventTexture[P] = LastEv;
 }
 

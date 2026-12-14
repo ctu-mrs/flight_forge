@@ -611,6 +611,7 @@ const FSimServer::FHandler* FSimServer::Handlers()
 		Add(B::GetCollisionRequest, &FSimServer::GetCollision);
 		Add(B::GetMoveLineVisibleRequest, &FSimServer::GetMoveLineVisible);
 		Add(B::SetMoveLineVisibleRequest, &FSimServer::SetMoveLineVisible);
+		Add(B::SetPropellerColorRequest, &FSimServer::SetPropellerColor);
 
 		Add(B::AddSensorRequest, &FSimServer::AddSensor);
 		Add(B::RemoveSensorRequest, &FSimServer::RemoveSensor);

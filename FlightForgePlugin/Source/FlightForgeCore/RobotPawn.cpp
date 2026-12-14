@@ -22,6 +22,8 @@
 #include "Engine/Engine.h"
 #include "RenderingThread.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UObject/ConstructorHelpers.h"
 
 #include "NaniteSceneProxy.h"
 #include "FlightForgeCore/Devices/SensorDeviceLibrary.h"
@@ -41,6 +43,10 @@ ARobotPawn::ARobotPawn() {
   PrimaryActorTick.TickGroup    = TG_PrePhysics;
 
   InstructionQueue = std::make_unique<TInstructionQueue<ARobotPawn>>();
+
+  // a hard reference, so packaged builds cook it
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> PropellerMaterialFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+  PropellerBaseMaterial = PropellerMaterialFinder.Object;
 
   SensorsCriticalSection = std::make_unique<FCriticalSection>();
 
@@ -127,11 +133,11 @@ ARobotPawn::ARobotPawn() {
 // Called when the game starts or when spawned
 void ARobotPawn::BeginPlay() {
 
-  //startTime = FPlatformTime::Seconds();
-  
   // sensors are created lazily on first request (or explicitly via add_sensor)
 
   Super::BeginPlay();
+
+  ApplyPropellerColor();
 }
 
 // void ARobotPawn::PostInitializeComponents() {
@@ -233,7 +239,7 @@ void ARobotPawn::UpdateCameraSensorsMutualVisibility(TArray<AActor*>& DronesToBe
   }
 }
 
-void ARobotPawn::SetPropellersTransform(const std::string& frame_name) {
+void ARobotPawn::SetPropellersTransform(const std::string& frame_name) { //{
   
   FString frame_name_ = FString(frame_name.c_str());
   const FramePropellersTransform* Transforms = FramePropellersTransforms.GetData();
@@ -260,7 +266,49 @@ void ARobotPawn::SetPropellersTransform(const std::string& frame_name) {
   PropellerFrontRight->SetRelativeTransform(Transforms[frame_id].FrontRight);
   PropellerRearLeft->SetRelativeTransform(Transforms[frame_id].RearLeft);
   PropellerRearRight->SetRelativeTransform(Transforms[frame_id].RearRight);
+
+  ApplyPropellerColor();
+} //}
+
+/* propeller colour //{ */
+
+namespace {
+const FName PropellerColorParameter(TEXT("Color"));
+}  // namespace
+
+void ARobotPawn::SetPropellerColor(const FLinearColor& Color) {
+  PropellerColor = Color;
+  ApplyPropellerColor();
 }
+
+void ARobotPawn::ApplyPropellerColor() {
+
+  if (!PropellerMaterial) {
+    if (!PropellerBaseMaterial) {
+      UE_LOG(LogTemp, Error, TEXT("[RobotPawn] no propeller base material, the propellers keep their own"));
+      return;
+    }
+    PropellerMaterial = UMaterialInstanceDynamic::Create(PropellerBaseMaterial, this);
+
+    FLinearColor Unused;
+    if (!PropellerMaterial->GetVectorParameterValue(FHashedMaterialParameterInfo(PropellerColorParameter), Unused)) {
+      UE_LOG(LogTemp, Error, TEXT("[RobotPawn] %s has no vector parameter %s"), *PropellerBaseMaterial->GetPathName(), *PropellerColorParameter.ToString());
+    }
+  }
+
+  PropellerMaterial->SetVectorParameterValue(PropellerColorParameter, PropellerColor);
+
+  for (UStaticMeshComponent* Propeller : AllPropellers()) {
+    if (!IsValid(Propeller)) {
+      continue;
+    }
+    for (int32 Slot = 0; Slot < FMath::Max(1, Propeller->GetNumMaterials()); ++Slot) {
+      Propeller->SetMaterial(Slot, PropellerMaterial);
+    }
+  }
+}
+
+/* //} */
 
 /* SetStaticMesh() //{ */
 
@@ -395,6 +443,8 @@ void ARobotPawn::ApplyExternalPropellers(const FExternalModelConfig &Config) {
 
     DynamicPropellers.Add(Propeller);
   }
+
+  ApplyPropellerColor();
 }
 
 /* //} */
@@ -415,7 +465,7 @@ void ARobotPawn::ClearDynamicPropellers() {
 /* //} */
 
 void ARobotPawn::Simulate_UE_Physics(const float& stop_simulation_delay) {
-  // RootMeshComponent->SetSimulatePhysics(true);
+  bDefaultSpin = false;
   GetWorldTimerManager().SetTimer(TimerHandle_Disabled_Physics, this, &ARobotPawn::DisabledPhysics_StartRotatePropellers, stop_simulation_delay, false);
 }
 
@@ -495,7 +545,7 @@ void ARobotPawn::DisabledPhysics_StartRotatePropellers()
   UE_LOG(LogTemp, Warning, TEXT("Disabled physics after a 3 second delay"));
 
   RootMeshComponent->SetSimulatePhysics(false);
-  this->propellers_rotate = true;
+  bDefaultSpin = true;
 }
 
 void ARobotPawn::SetCameraCaptureMode(CameraCaptureModeEnum CaptureMode) {
@@ -629,45 +679,39 @@ void ARobotPawn::ApplyTrajectory(double SimTime) {
 
 //}
 
-void ARobotPawn::Tick(float DeltaSeconds) {
+void ARobotPawn::Tick(float DeltaSeconds) { //{
 
-  if (const UWorld* World = GetWorld()) {
+  const UWorld* World = GetWorld();
+
+  if (World) {
     ApplyTrajectory(World->GetTimeSeconds());
   }
 
-  // Once a client sets speeds, every propeller is turned from here - including the four
-  // the frame declares, which BP_DronePawn would otherwise spin at its own fixed rate.
-  // Without taking them over there would be no way to give one rotor a different speed.
-  if (PropellerSpeeds.Num() > 0) {
+  const TArray<double> Speeds = ActivePropellerSpeeds();
+
+  if (Speeds.Num() > 0) {
+    propellers_rotate = false;
+  }
+
+  // a parked lockstep world still ticks this pawn
+  if (World && !World->IsPaused()) {
 
     const TArray<UStaticMeshComponent*> Propellers = AllPropellers();
 
     // Unreal's yaw turns clockwise seen from above, the wire's rate counterclockwise
-    for (int32 i = 0; i < Propellers.Num() && i < PropellerSpeeds.Num(); ++i) {
+    for (int32 i = 0; i < Propellers.Num() && i < Speeds.Num(); ++i) {
       if (IsValid(Propellers[i])) {
-        const double DegreesPerSecond = FMath::RadiansToDegrees(PropellerSpeeds[i]);
-        Propellers[i]->AddLocalRotation(FRotator(0, -DegreesPerSecond * DeltaSeconds, 0));
+        Propellers[i]->AddLocalRotation(FRotator(0, -FMath::RadiansToDegrees(Speeds[i]) * DeltaSeconds, 0));
       }
     }
   }
-  else if (propellers_rotate && DynamicPropellers.Num() > 0) {
 
-    // an external model's propellers are not reachable from the Blueprint
-    const float RotationStep = 2000.0f * DeltaSeconds;
-
-    for (int32 i = 0; i < DynamicPropellers.Num(); ++i) {
-      if (IsValid(DynamicPropellers[i])) {
-        DynamicPropellers[i]->AddLocalRotation(FRotator(0, (i % 2 == 0) ? RotationStep : -RotationStep, 0));
-      }
-    }
-  }
-  
   DrainInstructions();
 
   Super::Tick(DeltaSeconds);
 
   // UE_LOG(LogTemp, Warning, TEXT("Tick(), delta %f, took %f s"), DeltaSeconds, FPlatformTime::Seconds() - start);
-}
+} //}
 
 int ARobotPawn::AddSensor(int SensorTypeNum){
   if (SensorTypeNum < 0 || SensorTypeNum >= static_cast<int>(SensorType::MAX_SENSOR_TYPE))
@@ -1049,15 +1093,95 @@ bool ARobotPawn::SetPropellerSpeeds(const std::vector<double>& Speeds, int32& Ou
     PropellerSpeeds.Add(Speed);
   }
 
-  if (PropellerSpeeds.Num() > 0)
-  {
-    // the Blueprint's own spin would fight the speeds set here
-    propellers_rotate = false;
-  }
-
   UE_LOG(LogTemp, Log, TEXT("SetPropellerSpeeds: %d values for %d propellers"), PropellerSpeeds.Num(), OutCount);
 
   return true;
+}
+
+/* //} */
+
+/* activePropellerSpeeds() //{ */
+
+TArray<double> ARobotPawn::ActivePropellerSpeeds() const
+{
+  if (PropellerSpeeds.Num() > 0 || !bDefaultSpin)
+  {
+    return PropellerSpeeds;
+  }
+
+  TArray<double>                      Speeds;
+  const TArray<UStaticMeshComponent*> Propellers = AllPropellers();
+
+  for (int32 i = 0; i < Propellers.Num(); ++i)
+  {
+    // front-right and rear-left counterclockwise as on a PX4 quad X, with Unreal's y to the right
+    const FVector At    = Propellers[i]->GetRelativeLocation();
+    const double  Sense = At.X * At.Y != 0.0 ? FMath::Sign(At.X * At.Y) : (i % 2 == 0 ? -1.0 : 1.0);
+    Speeds.Add(Sense * DefaultSpinRadS);
+  }
+
+  return Speeds;
+}
+
+/* //} */
+
+/* getSpinningPropellers() //{ */
+
+int32 ARobotPawn::GetSpinningPropellers(TArray<FPropellerSpin>& Out) const
+{
+  const auto Add = [&Out](UStaticMeshComponent* Propeller, double RateRadS) {
+    if (IsValid(Propeller) && Propeller->IsVisible() && RateRadS != 0.0)
+    {
+      Out.Add({Propeller, FVector::UpVector, RateRadS, Propeller->GetComponentTransform()});
+    }
+  };
+
+  const TArray<double> Speeds = ActivePropellerSpeeds();
+
+  if (Speeds.Num() > 0 || !propellers_rotate)
+  {
+    const TArray<UStaticMeshComponent*> Propellers = AllPropellers();
+    for (int32 i = 0; i < Propellers.Num() && i < Speeds.Num(); ++i)
+    {
+      Add(Propellers[i], -Speeds[i]);
+    }
+    return 0;
+  }
+
+  int32 Unknown = 0;
+  for (const UStaticMeshComponent* Propeller : {PropellerRearLeft, PropellerRearRight, PropellerFrontLeft, PropellerFrontRight})
+  {
+    if (IsValid(Propeller) && Propeller->GetStaticMesh() && Propeller->IsVisible())
+    {
+      ++Unknown;
+    }
+  }
+  return Unknown;
+}
+
+/* //} */
+
+/* propellerSubPose() / posePropeller() //{ */
+
+FTransform ARobotPawn::PropellerSubPose(const FPropellerSpin& Spin, double SecondsBeforeEnd)
+{
+  if (SecondsBeforeEnd == 0.0)
+  {
+    return Spin.End;
+  }
+  // on the rotation alone: frames mirror propellers with negative scale, which reverses a turn applied before it
+  return FTransform(Spin.End.GetRotation() * FQuat(Spin.Axis, -Spin.RateRadS * SecondsBeforeEnd), Spin.End.GetLocation(), Spin.End.GetScale3D());
+}
+
+void ARobotPawn::PosePropeller(const FPropellerSpin& Spin, double SecondsBeforeEnd)
+{
+  if (!IsValid(Spin.Component))
+  {
+    return;
+  }
+  Spin.Component->SetComponentToWorld(PropellerSubPose(Spin, SecondsBeforeEnd));
+  Spin.Component->UpdateBounds();
+  Spin.Component->MarkRenderTransformDirty();
 }
 
 /* //} */

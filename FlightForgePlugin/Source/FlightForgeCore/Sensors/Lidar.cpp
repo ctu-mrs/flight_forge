@@ -18,6 +18,7 @@
 #include "FlightForgeCore/Segmentation/SegmentationTagger.h"
 #include "FlightForgeCore/SimClock.h"
 #include "FlightForgeCore/Server/WireReply.h"
+#include "FlightForgeCore/Utils/SkyControl.h"
 #include "FlightForgeCore/Utils/WireFrame.h"
 
 ULidar::ULidar()
@@ -70,6 +71,8 @@ static void ConfigureRayTracingGeometry() {
 void ULidar::BeginPlay()
 {
 	Super::BeginPlay();
+
+	SkyControl = GetWorld() ? GetWorld()->GetSubsystem<USkyControl>() : nullptr;
 
 	// a frame ahead of the first scan: the WPO switch rebuilds render state
 	if (FLidarRayTraceViewExtension::IsRayTracingAvailable())
@@ -132,6 +135,7 @@ bool ULidar::SetLidarConfig(const FLidarConfig& Config) {
     LidarConfig.BeamLength     = Config.BeamLength;
     LidarConfig.ShowSensorBody = Config.ShowSensorBody;
     LidarConfig.Backend        = Config.Backend;
+    LidarConfig.Environment    = Config.Environment;
 
     ResetLivoxCursorsIfChanged(LivoxWas, LivoxSensorWas);
 
@@ -324,6 +328,7 @@ bool ULidar::PlanLivoxSlice(FLivoxCursor& Cursor, FLivoxSlice& Out) {
 }
 
 void ULidar::CommitLivoxSlice(FLivoxCursor& Cursor, const FLivoxSlice& Slice) {
+    Cursor.SliceStart = Slice.PatternStart;
     Cursor.PatternPos = FMath::Fmod(Cursor.PatternPos + Slice.NumRays, (double)Slice.Pattern->Num());
     Cursor.LastTime   = Slice.Now;
     Cursor.LastPose   = Slice.RefPose;
@@ -567,6 +572,71 @@ void ULidar::Label(FLidarScan& Out, const std::vector<const AActor*>& HitActors,
         Out.ClassId[i]    = Class > 0 ? Class : (HitComponents[i] && HitComponents[i]->GetName().Contains("Landscape") ? 1 : 0);
         ClassCache.Add(HitComponents[i], Out.ClassId[i]);
     }
+}
+
+//}
+
+/* ApplyEnvironment() //{ */
+
+// far enough that a roof or a canopy shades the sensor, short enough to stay cheap
+constexpr double SunShadowTraceCm = 50000.0;
+constexpr double SpuriousMinRangeM = 0.3;
+
+void ULidar::ApplyEnvironment(FLidarScan& Out) {
+
+    const FLidarEnvironmentConfig& Config = LidarConfig.Environment;
+    const USkyControl*             Sky    = SkyControl.Get();
+    UWorld*                        World  = Owner ? Owner->GetWorld() : nullptr;
+    if ((!Config.bWeather && !Config.bSun) || !Sky || !World || Out.Points.empty()) {
+        return;
+    }
+
+    const FSkySnapshot   Snap    = Sky->Snapshot();
+    const FVector        ToSun   = Out.SensorPose.InverseTransformVectorNoScale(Snap.ToSun);
+    const FLivoxPattern* Pattern = LidarConfig.Livox ? GetLivoxPattern() : nullptr;
+
+    FLidarConditions Conditions;
+    Conditions.Weather         = Snap.Weather;
+    Conditions.ToSun           = FVector3f(ToSun.X, -ToSun.Y, ToSun.Z);
+    Conditions.SunElevationSin = Snap.ToSun.Z;
+    Conditions.MaxRangeM       = (Pattern && Pattern->MaxRangeCm > 0.0 ? FMath::Min(LidarConfig.BeamLength, Pattern->MaxRangeCm) : LidarConfig.BeamLength) / 100.0;
+    Conditions.MinRangeM       = FMath::Max(SpuriousMinRangeM, Pattern ? Pattern->MinRangeCm / 100.0 : 0.0);
+    Conditions.Key             = HashCombine(HashCombine(GetTypeHash(Config.Seed), GetTypeHash(GetSensorID())), GetTypeHash(Out.Stamp));
+
+    if (!LidarEnvironmentActive(Config, Conditions)) {
+        return;
+    }
+
+    if (Config.bSun && Snap.ToSun.Z > 0.0) {
+        FCollisionQueryParams Params = FCollisionQueryParams::DefaultQueryParam;
+        IgnoreOwnBody(Params);
+        const FVector From = Out.SensorPose.GetLocation();
+        FHitResult    Hit;
+        Conditions.bSunShadowed = World->LineTraceSingleByChannel(Hit, From, From + Snap.ToSun * SunShadowTraceCm, ECC_Visibility, Params);
+        Conditions.bSkyShadowed =
+            Conditions.bSunShadowed && World->LineTraceSingleByChannel(Hit, From, From + FVector::UpVector * SunShadowTraceCm, ECC_Visibility, Params);
+    }
+
+    TSharedPtr<const TArray<FVector4f>, ESPMode::ThreadSafe> Raster;
+    if (!LidarConfig.Livox) {
+        Raster = RasterRays();
+        if (static_cast<size_t>(Raster->Num()) != Out.Points.size()) {
+            Raster.Reset();
+        }
+    }
+    const int32 PatternSize = Pattern ? Pattern->Num() : 0;
+    const int32 SliceStart  = LivoxCursor.SliceStart;
+
+    ApplyLidarEnvironment(Out, Config, Conditions, [&](const int32 i) {
+        FVector3f Dir = FVector3f::ZeroVector;
+        if (Raster) {
+            const FVector4f& R = (*Raster)[i];
+            Dir                = FVector3f(R.X, R.Y, R.Z);
+        } else if (PatternSize > 0) {
+            Dir = Pattern->Directions[(SliceStart + i) % PatternSize].GetSafeNormal();
+        }
+        return FVector3f(Dir.X, -Dir.Y, Dir.Z);
+    });
 }
 
 //}
@@ -968,6 +1038,7 @@ void ULidar::GetData(const flightforge::wire::Request& Request, FWireReply& Repl
             S = FLidarScan();
             Scan(LivoxCursor, Channels, S);
         }
+        ApplyEnvironment(S);
         if (!LidarConfig.Livox) {
             LastScan         = S;
             LastScanChannels = Channels;
@@ -1012,6 +1083,14 @@ void ULidar::GetConfig(FWireReply& Reply)
     Table.show_sensor_body = C.ShowSensorBody;
     Table.backend          = static_cast<flightforge::wire::LidarBackend>(C.Backend);
 
+    Table.environment                = std::make_unique<flightforge::wire::LidarEnvironmentT>();
+    Table.environment->weather       = C.Environment.bWeather;
+    Table.environment->sun           = C.Environment.bSun;
+    Table.environment->seed          = C.Environment.Seed;
+    Table.environment->visibility_m  = C.Environment.VisibilityM;
+    Table.environment->clutter_scale = C.Environment.ClutterScale;
+    Table.environment->sun_scale     = C.Environment.SunScale;
+
     const auto Offset = flightforge::wire::CreateLidarConfig(Reply.Builder, &Table);
     Reply.Set(flightforge::wire::CreateGetLidarConfigResponse(Reply.Builder, Offset));
 }
@@ -1039,6 +1118,20 @@ void ULidar::SetConfig(const flightforge::wire::Request& Request, FWireReply& Re
         return;
     }
 
+    FLidarEnvironmentConfig Environment;
+    if (const flightforge::wire::LidarEnvironmentT* Env = In->environment.get()) {
+        if (!(Env->visibility_m >= 0.0) || !(Env->clutter_scale >= 0.0) || !(Env->sun_scale >= 0.0)) {
+            Reply.Fail(TEXT("lidar environment visibility_m, clutter_scale and sun_scale must be non-negative"));
+            return;
+        }
+        Environment.bWeather     = Env->weather;
+        Environment.bSun         = Env->sun;
+        Environment.Seed         = Env->seed;
+        Environment.VisibilityM  = Env->visibility_m;
+        Environment.ClutterScale = Env->clutter_scale;
+        Environment.SunScale     = Env->sun_scale;
+    }
+
     FLidarConfig Config  = GetLidarConfig();
     Config.Enable         = In->enable;
     Config.ShowBeams      = In->show_beams;
@@ -1055,6 +1148,7 @@ void ULidar::SetConfig(const flightforge::wire::Request& Request, FWireReply& Re
     Config.LivoxSensor    = UTF8_TO_TCHAR(In->livox_pattern.c_str());
     Config.ShowSensorBody = In->show_sensor_body;
     Config.Backend        = static_cast<ELidarBackend>(In->backend);
+    Config.Environment    = Environment;
 
     SetLidarConfig(Config);
 }
