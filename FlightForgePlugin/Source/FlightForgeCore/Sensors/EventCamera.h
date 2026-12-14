@@ -7,6 +7,7 @@
 #include "EventGen.h"
 #include "EventCamera.generated.h"
 
+struct FPropellerSpin;
 
 /* FEventCameraConfig //{ */
 
@@ -83,6 +84,14 @@ public:
 
 	double SuggestedTimestep(double CurrentDt, double MinDt) const;
 
+	static int32           PropSubstepCount(double MaxRateRadS, double Dt, double MaxAngleDeg, int32 MaxSubsteps);
+	static double          SubStamp(double TPrev, double TCur, int32 K, int32 N);
+	static FEventGenParams SubFrameParams(const FEventGenParams& Tick, double TPrev, double TCur, double Epoch, int32 K, int32 N);
+	static void            EgoFlow(FEventGenParams& P, const FTransform& Prev, const FTransform& Cur, double FovDeg, int32 MaxSamples);
+	static int32           SupersampleFor(int32 Width, int32 Height, int32 Wanted);
+
+	static constexpr int32 MaxTargetSide = 8192;
+
 protected:
 	virtual void BeginPlay() override;
 
@@ -99,9 +108,13 @@ protected:
 	uint32 LastCount     = 0;
 	uint32 EventCapacity = 0;
 	bool   bGuardLogged  = false;
+	int64  PropLogKey    = -1;  // known and unknown propeller counts last logged
 	double LastCaptureStamp = 0.0;
 	double TimeEpoch     = 0.0;  // origin of the wrapping microsecond clock
 	FTransform LastCaptureTransform;
+	int32  Supersample   = 1;  // the target is the config's size times this
+
+	bool EnsureTargetSize();
 
 	bool  PoseJumped(const FTransform& Now) const;
 	int32 InflightFrames(bool bParity) const;
@@ -109,11 +122,12 @@ protected:
 
 	struct FCpuFrame
 	{
-		TSharedPtr<FCameraReadback, ESPMode::ThreadSafe> Slot;
-		double                                           TPrev    = 0.0;
-		double                                           TCur     = 0.0;
-		bool                                             bCompare = false;
-		FEventGenParams                                  Params;  // as the GPU got them, or parity drifts with the budget
+		TArray<TSharedPtr<FCameraReadback, ESPMode::ThreadSafe>> Slots;   // one per sub-frame
+		TArray<FEventGenParams>                                  Params;  // as the GPU got them, or parity drifts with the budget
+		double                                                   TPrev      = 0.0;
+		double                                                   TCur       = 0.0;
+		bool                                                     bCompare   = false;
+		uint32                                                   FrameIndex = 0;
 	};
 
 	TMap<uint32, TArray<uint64>> ParityPending;
@@ -129,11 +143,13 @@ protected:
 
 	FEventGenParams BuildParams(double TPrev, double TCur);
 
-	void EnqueueGpuFrame(const FEventGenParams& Params, double TPrev, double TCur);
+	int32 PropSubsteps(double Dt, TArray<FPropellerSpin>& OutSpins);
+
+	void EnqueueGpuFrame(const FEventGenParams& Params, TSharedPtr<FEventReadback, ESPMode::ThreadSafe>& Slot, double TPrev, double TCur);
 	void PumpInflight();
 	void RunCpuModel(const FCameraReadback& Frame, const FEventGenParams& Params, TArray<uint64>& OutPacked, uint32& OutCount, float& OutMaxLogChange);
 
-	void PublishFrame(TArray<uint64>& Packed, uint32 Count, float MaxLogChange, double TPrev, double TCur, bool bBudgetIsGuard);
+	void PublishFrame(TArray<uint64>& Packed, uint32 Count, float MaxLogChange, double TPrev, double TCur, bool bBudgetIsGuard, uint32 SubCount);
 
 	//}
 
@@ -151,6 +167,7 @@ protected:
 	double                            LastFrameStamp = 0.0;
 
 	std::atomic<double> LastFrameDt{0.0};
+	std::atomic<double> LastChangeDt{0.0};  // the sub-frame's, which LastMaxLogChange spans
 	std::atomic<float>  LastMaxLogChange{0.0f};
 
 	//}

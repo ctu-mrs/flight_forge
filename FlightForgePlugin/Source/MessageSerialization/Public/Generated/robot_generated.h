@@ -118,6 +118,10 @@ struct SetMoveLineVisibleRequest;
 struct SetMoveLineVisibleRequestBuilder;
 struct SetMoveLineVisibleRequestT;
 
+struct SetPropellerColorRequest;
+struct SetPropellerColorRequestBuilder;
+struct SetPropellerColorRequestT;
+
 bool operator==(const RobotStateT &lhs, const RobotStateT &rhs);
 bool operator!=(const RobotStateT &lhs, const RobotStateT &rhs);
 bool operator==(const SpawnRobotRequestT &lhs, const SpawnRobotRequestT &rhs);
@@ -168,6 +172,8 @@ bool operator==(const GetMoveLineVisibleResponseT &lhs, const GetMoveLineVisible
 bool operator!=(const GetMoveLineVisibleResponseT &lhs, const GetMoveLineVisibleResponseT &rhs);
 bool operator==(const SetMoveLineVisibleRequestT &lhs, const SetMoveLineVisibleRequestT &rhs);
 bool operator!=(const SetMoveLineVisibleRequestT &lhs, const SetMoveLineVisibleRequestT &rhs);
+bool operator==(const SetPropellerColorRequestT &lhs, const SetPropellerColorRequestT &rhs);
+bool operator!=(const SetPropellerColorRequestT &lhs, const SetPropellerColorRequestT &rhs);
 
 enum class RobotKind : uint8_t {
   GENERIC = 0,
@@ -398,6 +404,7 @@ struct SpawnRobotRequestT : public ::flatbuffers::NativeTable {
   std::string description_yaml{};
   std::unique_ptr<flightforge::wire::Pose> pose{};
   std::string label{};
+  std::unique_ptr<flightforge::wire::Vec3f> propeller_color{};
   SpawnRobotRequestT() = default;
   SpawnRobotRequestT(const SpawnRobotRequestT &o);
   SpawnRobotRequestT(SpawnRobotRequestT&&) FLATBUFFERS_NOEXCEPT = default;
@@ -412,7 +419,8 @@ struct SpawnRobotRequest FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table 
     VT_NAME = 4,
     VT_DESCRIPTION_YAML = 6,
     VT_POSE = 8,
-    VT_LABEL = 10
+    VT_LABEL = 10,
+    VT_PROPELLER_COLOR = 12
   };
   const ::flatbuffers::String *name() const {
     return GetPointer<const ::flatbuffers::String *>(VT_NAME);
@@ -426,6 +434,9 @@ struct SpawnRobotRequest FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table 
   const ::flatbuffers::String *label() const {
     return GetPointer<const ::flatbuffers::String *>(VT_LABEL);
   }
+  const flightforge::wire::Vec3f *propeller_color() const {
+    return GetStruct<const flightforge::wire::Vec3f *>(VT_PROPELLER_COLOR);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -436,6 +447,7 @@ struct SpawnRobotRequest FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table 
            VerifyField<flightforge::wire::Pose>(verifier, VT_POSE, 8) &&
            VerifyOffset(verifier, VT_LABEL) &&
            verifier.VerifyString(label()) &&
+           VerifyField<flightforge::wire::Vec3f>(verifier, VT_PROPELLER_COLOR, 4) &&
            verifier.EndTable();
   }
   SpawnRobotRequestT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -459,6 +471,9 @@ struct SpawnRobotRequestBuilder {
   void add_label(::flatbuffers::Offset<::flatbuffers::String> label) {
     fbb_.AddOffset(SpawnRobotRequest::VT_LABEL, label);
   }
+  void add_propeller_color(const flightforge::wire::Vec3f *propeller_color) {
+    fbb_.AddStruct(SpawnRobotRequest::VT_PROPELLER_COLOR, propeller_color);
+  }
   explicit SpawnRobotRequestBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -475,8 +490,10 @@ inline ::flatbuffers::Offset<SpawnRobotRequest> CreateSpawnRobotRequest(
     ::flatbuffers::Offset<::flatbuffers::String> name = 0,
     ::flatbuffers::Offset<::flatbuffers::String> description_yaml = 0,
     const flightforge::wire::Pose *pose = nullptr,
-    ::flatbuffers::Offset<::flatbuffers::String> label = 0) {
+    ::flatbuffers::Offset<::flatbuffers::String> label = 0,
+    const flightforge::wire::Vec3f *propeller_color = nullptr) {
   SpawnRobotRequestBuilder builder_(_fbb);
+  builder_.add_propeller_color(propeller_color);
   builder_.add_label(label);
   builder_.add_pose(pose);
   builder_.add_description_yaml(description_yaml);
@@ -494,7 +511,8 @@ inline ::flatbuffers::Offset<SpawnRobotRequest> CreateSpawnRobotRequestDirect(
     const char *name = nullptr,
     const char *description_yaml = nullptr,
     const flightforge::wire::Pose *pose = nullptr,
-    const char *label = nullptr) {
+    const char *label = nullptr,
+    const flightforge::wire::Vec3f *propeller_color = nullptr) {
   auto name__ = name ? _fbb.CreateString(name) : 0;
   auto description_yaml__ = description_yaml ? _fbb.CreateString(description_yaml) : 0;
   auto label__ = label ? _fbb.CreateString(label) : 0;
@@ -503,7 +521,8 @@ inline ::flatbuffers::Offset<SpawnRobotRequest> CreateSpawnRobotRequestDirect(
       name__,
       description_yaml__,
       pose,
-      label__);
+      label__,
+      propeller_color);
 }
 
 ::flatbuffers::Offset<SpawnRobotRequest> CreateSpawnRobotRequest(::flatbuffers::FlatBufferBuilder &_fbb, const SpawnRobotRequestT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -2294,6 +2313,69 @@ struct SetMoveLineVisibleRequest::Traits {
 
 ::flatbuffers::Offset<SetMoveLineVisibleRequest> CreateSetMoveLineVisibleRequest(::flatbuffers::FlatBufferBuilder &_fbb, const SetMoveLineVisibleRequestT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
 
+struct SetPropellerColorRequestT : public ::flatbuffers::NativeTable {
+  typedef SetPropellerColorRequest TableType;
+  std::unique_ptr<flightforge::wire::Vec3f> color{};
+  SetPropellerColorRequestT() = default;
+  SetPropellerColorRequestT(const SetPropellerColorRequestT &o);
+  SetPropellerColorRequestT(SetPropellerColorRequestT&&) FLATBUFFERS_NOEXCEPT = default;
+  SetPropellerColorRequestT &operator=(SetPropellerColorRequestT o) FLATBUFFERS_NOEXCEPT;
+};
+
+struct SetPropellerColorRequest FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef SetPropellerColorRequestT NativeTableType;
+  typedef SetPropellerColorRequestBuilder Builder;
+  struct Traits;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_COLOR = 4
+  };
+  const flightforge::wire::Vec3f *color() const {
+    return GetStruct<const flightforge::wire::Vec3f *>(VT_COLOR);
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyField<flightforge::wire::Vec3f>(verifier, VT_COLOR, 4) &&
+           verifier.EndTable();
+  }
+  SetPropellerColorRequestT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(SetPropellerColorRequestT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<SetPropellerColorRequest> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SetPropellerColorRequestT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct SetPropellerColorRequestBuilder {
+  typedef SetPropellerColorRequest Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_color(const flightforge::wire::Vec3f *color) {
+    fbb_.AddStruct(SetPropellerColorRequest::VT_COLOR, color);
+  }
+  explicit SetPropellerColorRequestBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<SetPropellerColorRequest> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<SetPropellerColorRequest>(end);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<SetPropellerColorRequest> CreateSetPropellerColorRequest(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    const flightforge::wire::Vec3f *color = nullptr) {
+  SetPropellerColorRequestBuilder builder_(_fbb);
+  builder_.add_color(color);
+  return builder_.Finish();
+}
+
+struct SetPropellerColorRequest::Traits {
+  using type = SetPropellerColorRequest;
+  static auto constexpr Create = CreateSetPropellerColorRequest;
+};
+
+::flatbuffers::Offset<SetPropellerColorRequest> CreateSetPropellerColorRequest(::flatbuffers::FlatBufferBuilder &_fbb, const SetPropellerColorRequestT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
 
 inline bool operator==(const RobotStateT &lhs, const RobotStateT &rhs) {
   return
@@ -2376,7 +2458,8 @@ inline bool operator==(const SpawnRobotRequestT &lhs, const SpawnRobotRequestT &
       (lhs.name == rhs.name) &&
       (lhs.description_yaml == rhs.description_yaml) &&
       ((lhs.pose == rhs.pose) || (lhs.pose && rhs.pose && *lhs.pose == *rhs.pose)) &&
-      (lhs.label == rhs.label);
+      (lhs.label == rhs.label) &&
+      ((lhs.propeller_color == rhs.propeller_color) || (lhs.propeller_color && rhs.propeller_color && *lhs.propeller_color == *rhs.propeller_color));
 }
 
 inline bool operator!=(const SpawnRobotRequestT &lhs, const SpawnRobotRequestT &rhs) {
@@ -2388,7 +2471,8 @@ inline SpawnRobotRequestT::SpawnRobotRequestT(const SpawnRobotRequestT &o)
       : name(o.name),
         description_yaml(o.description_yaml),
         pose((o.pose) ? new flightforge::wire::Pose(*o.pose) : nullptr),
-        label(o.label) {
+        label(o.label),
+        propeller_color((o.propeller_color) ? new flightforge::wire::Vec3f(*o.propeller_color) : nullptr) {
 }
 
 inline SpawnRobotRequestT &SpawnRobotRequestT::operator=(SpawnRobotRequestT o) FLATBUFFERS_NOEXCEPT {
@@ -2396,6 +2480,7 @@ inline SpawnRobotRequestT &SpawnRobotRequestT::operator=(SpawnRobotRequestT o) F
   std::swap(description_yaml, o.description_yaml);
   std::swap(pose, o.pose);
   std::swap(label, o.label);
+  std::swap(propeller_color, o.propeller_color);
   return *this;
 }
 
@@ -2412,6 +2497,7 @@ inline void SpawnRobotRequest::UnPackTo(SpawnRobotRequestT *_o, const ::flatbuff
   { auto _e = description_yaml(); if (_e) _o->description_yaml = _e->str(); }
   { auto _e = pose(); if (_e) _o->pose = std::unique_ptr<flightforge::wire::Pose>(new flightforge::wire::Pose(*_e)); }
   { auto _e = label(); if (_e) _o->label = _e->str(); }
+  { auto _e = propeller_color(); if (_e) _o->propeller_color = std::unique_ptr<flightforge::wire::Vec3f>(new flightforge::wire::Vec3f(*_e)); }
 }
 
 inline ::flatbuffers::Offset<SpawnRobotRequest> CreateSpawnRobotRequest(::flatbuffers::FlatBufferBuilder &_fbb, const SpawnRobotRequestT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -2426,12 +2512,14 @@ inline ::flatbuffers::Offset<SpawnRobotRequest> SpawnRobotRequest::Pack(::flatbu
   auto _description_yaml = _o->description_yaml.empty() ? 0 : _fbb.CreateString(_o->description_yaml);
   auto _pose = _o->pose ? _o->pose.get() : nullptr;
   auto _label = _o->label.empty() ? 0 : _fbb.CreateString(_o->label);
+  auto _propeller_color = _o->propeller_color ? _o->propeller_color.get() : nullptr;
   return flightforge::wire::CreateSpawnRobotRequest(
       _fbb,
       _name,
       _description_yaml,
       _pose,
-      _label);
+      _label,
+      _propeller_color);
 }
 
 
@@ -3542,6 +3630,52 @@ inline ::flatbuffers::Offset<SetMoveLineVisibleRequest> SetMoveLineVisibleReques
   return flightforge::wire::CreateSetMoveLineVisibleRequest(
       _fbb,
       _visible);
+}
+
+
+inline bool operator==(const SetPropellerColorRequestT &lhs, const SetPropellerColorRequestT &rhs) {
+  return
+      ((lhs.color == rhs.color) || (lhs.color && rhs.color && *lhs.color == *rhs.color));
+}
+
+inline bool operator!=(const SetPropellerColorRequestT &lhs, const SetPropellerColorRequestT &rhs) {
+    return !(lhs == rhs);
+}
+
+
+inline SetPropellerColorRequestT::SetPropellerColorRequestT(const SetPropellerColorRequestT &o)
+      : color((o.color) ? new flightforge::wire::Vec3f(*o.color) : nullptr) {
+}
+
+inline SetPropellerColorRequestT &SetPropellerColorRequestT::operator=(SetPropellerColorRequestT o) FLATBUFFERS_NOEXCEPT {
+  std::swap(color, o.color);
+  return *this;
+}
+
+inline SetPropellerColorRequestT *SetPropellerColorRequest::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::make_unique<SetPropellerColorRequestT>();
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void SetPropellerColorRequest::UnPackTo(SetPropellerColorRequestT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = color(); if (_e) _o->color = std::unique_ptr<flightforge::wire::Vec3f>(new flightforge::wire::Vec3f(*_e)); }
+}
+
+inline ::flatbuffers::Offset<SetPropellerColorRequest> CreateSetPropellerColorRequest(::flatbuffers::FlatBufferBuilder &_fbb, const SetPropellerColorRequestT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return SetPropellerColorRequest::Pack(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<SetPropellerColorRequest> SetPropellerColorRequest::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SetPropellerColorRequestT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const SetPropellerColorRequestT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _color = _o->color ? _o->color.get() : nullptr;
+  return flightforge::wire::CreateSetPropellerColorRequest(
+      _fbb,
+      _color);
 }
 
 }  // namespace wire

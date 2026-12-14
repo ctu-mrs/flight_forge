@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HAL/CriticalSection.h"
 #include "Subsystems/WorldSubsystem.h"
 
 #include "SkyControl.generated.h"
@@ -8,19 +9,37 @@
 class UDirectionalLightComponent;
 class USkyLightComponent;
 
+/* FSkySnapshot //{ */
+
+struct FSkySnapshot
+{
+	int32   Weather = 0;                    // flightforge.wire.Weather
+	FVector ToSun   = FVector::ZeroVector;  // world, unit; zero without a lit sun
+};
+
+/* //} */
+
 /* USkyControl //{ */
 
 /**
  * Time of day and weather for whatever sky the loaded world has, found at runtime by class name and driven
  * through reflection: Ultra Dynamic Sky and Weather, the SunPosition plugin's SunSky, or else the level's own
- * directional and sky lights. Game thread only.
+ * directional and sky lights. Game thread only, except Snapshot.
  */
 UCLASS()
-class FLIGHTFORGECORE_API USkyControl : public UWorldSubsystem
+class FLIGHTFORGECORE_API USkyControl : public UTickableWorldSubsystem
 {
 	GENERATED_BODY()
 
 public:
+	virtual void    OnWorldBeginPlay(UWorld& InWorld) override;
+	virtual void    Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
+	virtual bool    IsTickable() const override { return bStarted; }
+
+	// any thread; as of the last tick
+	FSkySnapshot Snapshot() const;
+
 	// clients match this phrase to tell a world without a sky from a failure
 	static constexpr const TCHAR* NoSkySystem = TEXT("has no sky system");
 
@@ -43,6 +62,9 @@ private:
 	bool SetLightsDaytime(double Hours, FString& Error);
 	bool LightsReachCameras(FString& Error);
 
+	// the atmosphere's first sun, else the brightest directional light
+	UDirectionalLightComponent* FindSun() const;
+
 	struct FLightBaseline
 	{
 		TWeakObjectPtr<UDirectionalLightComponent> Sun;
@@ -54,6 +76,13 @@ private:
 
 	FLightBaseline Baseline;
 	double         LightsHours = std::numeric_limits<double>::quiet_NaN();
+
+	bool                                        bStarted = false;
+	TWeakObjectPtr<UDirectionalLightComponent> SnapshotSun;
+	double                                      NextSunSearch = 0.0;
+
+	mutable FCriticalSection SnapshotLock;
+	FSkySnapshot             Current;
 };
 
 /* //} */

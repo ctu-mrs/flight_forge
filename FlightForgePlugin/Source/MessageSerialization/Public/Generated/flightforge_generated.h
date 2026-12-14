@@ -106,11 +106,12 @@ enum class RequestBody : uint8_t {
   GetDaytimeRequest = 68,
   GetViewportImageRequest = 69,
   ListWorldsRequest = 70,
+  SetPropellerColorRequest = 71,
   MIN = NONE,
-  MAX = ListWorldsRequest
+  MAX = SetPropellerColorRequest
 };
 
-inline const RequestBody (&EnumValuesRequestBody())[71] {
+inline const RequestBody (&EnumValuesRequestBody())[72] {
   static const RequestBody values[] = {
     RequestBody::NONE,
     RequestBody::PingRequest,
@@ -182,13 +183,14 @@ inline const RequestBody (&EnumValuesRequestBody())[71] {
     RequestBody::GetSurfaceHeightRequest,
     RequestBody::GetDaytimeRequest,
     RequestBody::GetViewportImageRequest,
-    RequestBody::ListWorldsRequest
+    RequestBody::ListWorldsRequest,
+    RequestBody::SetPropellerColorRequest
   };
   return values;
 }
 
 inline const char * const *EnumNamesRequestBody() {
-  static const char * const names[72] = {
+  static const char * const names[73] = {
     "NONE",
     "PingRequest",
     "GetInfoRequest",
@@ -260,13 +262,14 @@ inline const char * const *EnumNamesRequestBody() {
     "GetDaytimeRequest",
     "GetViewportImageRequest",
     "ListWorldsRequest",
+    "SetPropellerColorRequest",
     nullptr
   };
   return names;
 }
 
 inline const char *EnumNameRequestBody(RequestBody e) {
-  if (::flatbuffers::IsOutRange(e, RequestBody::NONE, RequestBody::ListWorldsRequest)) return "";
+  if (::flatbuffers::IsOutRange(e, RequestBody::NONE, RequestBody::SetPropellerColorRequest)) return "";
   const size_t index = static_cast<size_t>(e);
   return EnumNamesRequestBody()[index];
 }
@@ -555,6 +558,10 @@ template<> struct RequestBodyTraits<flightforge::wire::ListWorldsRequest> {
   static const RequestBody enum_value = RequestBody::ListWorldsRequest;
 };
 
+template<> struct RequestBodyTraits<flightforge::wire::SetPropellerColorRequest> {
+  static const RequestBody enum_value = RequestBody::SetPropellerColorRequest;
+};
+
 template<typename T> struct RequestBodyUnionTraits {
   static const RequestBody enum_value = RequestBody::NONE;
 };
@@ -837,6 +844,10 @@ template<> struct RequestBodyUnionTraits<flightforge::wire::GetViewportImageRequ
 
 template<> struct RequestBodyUnionTraits<flightforge::wire::ListWorldsRequestT> {
   static const RequestBody enum_value = RequestBody::ListWorldsRequest;
+};
+
+template<> struct RequestBodyUnionTraits<flightforge::wire::SetPropellerColorRequestT> {
+  static const RequestBody enum_value = RequestBody::SetPropellerColorRequest;
 };
 
 struct RequestBodyUnion {
@@ -1429,6 +1440,14 @@ struct RequestBodyUnion {
     return type == RequestBody::ListWorldsRequest ?
       reinterpret_cast<const flightforge::wire::ListWorldsRequestT *>(value) : nullptr;
   }
+  flightforge::wire::SetPropellerColorRequestT *AsSetPropellerColorRequest() {
+    return type == RequestBody::SetPropellerColorRequest ?
+      reinterpret_cast<flightforge::wire::SetPropellerColorRequestT *>(value) : nullptr;
+  }
+  const flightforge::wire::SetPropellerColorRequestT *AsSetPropellerColorRequest() const {
+    return type == RequestBody::SetPropellerColorRequest ?
+      reinterpret_cast<const flightforge::wire::SetPropellerColorRequestT *>(value) : nullptr;
+  }
 };
 
 
@@ -1717,6 +1736,10 @@ inline bool operator==(const RequestBodyUnion &lhs, const RequestBodyUnion &rhs)
     case RequestBody::ListWorldsRequest: {
       return *(reinterpret_cast<const flightforge::wire::ListWorldsRequestT *>(lhs.value)) ==
              *(reinterpret_cast<const flightforge::wire::ListWorldsRequestT *>(rhs.value));
+    }
+    case RequestBody::SetPropellerColorRequest: {
+      return *(reinterpret_cast<const flightforge::wire::SetPropellerColorRequestT *>(lhs.value)) ==
+             *(reinterpret_cast<const flightforge::wire::SetPropellerColorRequestT *>(rhs.value));
     }
     default: {
       return false;
@@ -3240,6 +3263,9 @@ struct Request FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const flightforge::wire::ListWorldsRequest *body_as_ListWorldsRequest() const {
     return body_type() == flightforge::wire::RequestBody::ListWorldsRequest ? static_cast<const flightforge::wire::ListWorldsRequest *>(body()) : nullptr;
   }
+  const flightforge::wire::SetPropellerColorRequest *body_as_SetPropellerColorRequest() const {
+    return body_type() == flightforge::wire::RequestBody::SetPropellerColorRequest ? static_cast<const flightforge::wire::SetPropellerColorRequest *>(body()) : nullptr;
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -3534,6 +3560,10 @@ template<> inline const flightforge::wire::GetViewportImageRequest *Request::bod
 
 template<> inline const flightforge::wire::ListWorldsRequest *Request::body_as<flightforge::wire::ListWorldsRequest>() const {
   return body_as_ListWorldsRequest();
+}
+
+template<> inline const flightforge::wire::SetPropellerColorRequest *Request::body_as<flightforge::wire::SetPropellerColorRequest>() const {
+  return body_as_SetPropellerColorRequest();
 }
 
 struct RequestBuilder {
@@ -4458,6 +4488,10 @@ inline bool VerifyRequestBody(::flatbuffers::VerifierTemplate<B> &verifier, cons
       auto ptr = reinterpret_cast<const flightforge::wire::ListWorldsRequest *>(obj);
       return verifier.VerifyTable(ptr);
     }
+    case RequestBody::SetPropellerColorRequest: {
+      auto ptr = reinterpret_cast<const flightforge::wire::SetPropellerColorRequest *>(obj);
+      return verifier.VerifyTable(ptr);
+    }
     default: return true;
   }
 }
@@ -4758,6 +4792,10 @@ inline void *RequestBodyUnion::UnPack(const void *obj, RequestBody type, const :
       auto ptr = reinterpret_cast<const flightforge::wire::ListWorldsRequest *>(obj);
       return ptr->UnPack(resolver);
     }
+    case RequestBody::SetPropellerColorRequest: {
+      auto ptr = reinterpret_cast<const flightforge::wire::SetPropellerColorRequest *>(obj);
+      return ptr->UnPack(resolver);
+    }
     default: return nullptr;
   }
 }
@@ -5045,6 +5083,10 @@ inline ::flatbuffers::Offset<void> RequestBodyUnion::Pack(::flatbuffers::FlatBuf
       auto ptr = reinterpret_cast<const flightforge::wire::ListWorldsRequestT *>(value);
       return CreateListWorldsRequest(_fbb, ptr, _rehasher).Union();
     }
+    case RequestBody::SetPropellerColorRequest: {
+      auto ptr = reinterpret_cast<const flightforge::wire::SetPropellerColorRequestT *>(value);
+      return CreateSetPropellerColorRequest(_fbb, ptr, _rehasher).Union();
+    }
     default: return 0;
   }
 }
@@ -5329,6 +5371,10 @@ inline RequestBodyUnion::RequestBodyUnion(const RequestBodyUnion &u) : type(u.ty
     }
     case RequestBody::ListWorldsRequest: {
       value = new flightforge::wire::ListWorldsRequestT(*reinterpret_cast<flightforge::wire::ListWorldsRequestT *>(u.value));
+      break;
+    }
+    case RequestBody::SetPropellerColorRequest: {
+      value = new flightforge::wire::SetPropellerColorRequestT(*reinterpret_cast<flightforge::wire::SetPropellerColorRequestT *>(u.value));
       break;
     }
     default:
@@ -5685,6 +5731,11 @@ inline void RequestBodyUnion::Reset() {
     }
     case RequestBody::ListWorldsRequest: {
       auto ptr = reinterpret_cast<flightforge::wire::ListWorldsRequestT *>(value);
+      delete ptr;
+      break;
+    }
+    case RequestBody::SetPropellerColorRequest: {
+      auto ptr = reinterpret_cast<flightforge::wire::SetPropellerColorRequestT *>(value);
       delete ptr;
       break;
     }

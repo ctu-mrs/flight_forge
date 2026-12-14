@@ -102,6 +102,10 @@ struct EventCameraConfig;
 struct EventCameraConfigBuilder;
 struct EventCameraConfigT;
 
+struct LidarEnvironment;
+struct LidarEnvironmentBuilder;
+struct LidarEnvironmentT;
+
 struct LidarConfig;
 struct LidarConfigBuilder;
 struct LidarConfigT;
@@ -304,6 +308,8 @@ bool operator==(const FisheyeCameraConfigT &lhs, const FisheyeCameraConfigT &rhs
 bool operator!=(const FisheyeCameraConfigT &lhs, const FisheyeCameraConfigT &rhs);
 bool operator==(const EventCameraConfigT &lhs, const EventCameraConfigT &rhs);
 bool operator!=(const EventCameraConfigT &lhs, const EventCameraConfigT &rhs);
+bool operator==(const LidarEnvironmentT &lhs, const LidarEnvironmentT &rhs);
+bool operator!=(const LidarEnvironmentT &lhs, const LidarEnvironmentT &rhs);
 bool operator==(const LidarConfigT &lhs, const LidarConfigT &rhs);
 bool operator!=(const LidarConfigT &lhs, const LidarConfigT &rhs);
 bool operator==(const GetRgbCameraConfigRequestT &lhs, const GetRgbCameraConfigRequestT &rhs);
@@ -2967,6 +2973,120 @@ struct EventCameraConfig::Traits {
 
 ::flatbuffers::Offset<EventCameraConfig> CreateEventCameraConfig(::flatbuffers::FlatBufferBuilder &_fbb, const EventCameraConfigT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
 
+struct LidarEnvironmentT : public ::flatbuffers::NativeTable {
+  typedef LidarEnvironment TableType;
+  bool weather = true;
+  bool sun = true;
+  uint32_t seed = 0;
+  double visibility_m = 0.0;
+  double clutter_scale = 1.0;
+  double sun_scale = 1.0;
+};
+
+struct LidarEnvironment FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef LidarEnvironmentT NativeTableType;
+  typedef LidarEnvironmentBuilder Builder;
+  struct Traits;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_WEATHER = 4,
+    VT_SUN = 6,
+    VT_SEED = 8,
+    VT_VISIBILITY_M = 10,
+    VT_CLUTTER_SCALE = 12,
+    VT_SUN_SCALE = 14
+  };
+  bool weather() const {
+    return GetField<uint8_t>(VT_WEATHER, 1) != 0;
+  }
+  bool sun() const {
+    return GetField<uint8_t>(VT_SUN, 1) != 0;
+  }
+  uint32_t seed() const {
+    return GetField<uint32_t>(VT_SEED, 0);
+  }
+  double visibility_m() const {
+    return GetField<double>(VT_VISIBILITY_M, 0.0);
+  }
+  double clutter_scale() const {
+    return GetField<double>(VT_CLUTTER_SCALE, 1.0);
+  }
+  double sun_scale() const {
+    return GetField<double>(VT_SUN_SCALE, 1.0);
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyField<uint8_t>(verifier, VT_WEATHER, 1) &&
+           VerifyField<uint8_t>(verifier, VT_SUN, 1) &&
+           VerifyField<uint32_t>(verifier, VT_SEED, 4) &&
+           VerifyField<double>(verifier, VT_VISIBILITY_M, 8) &&
+           VerifyField<double>(verifier, VT_CLUTTER_SCALE, 8) &&
+           VerifyField<double>(verifier, VT_SUN_SCALE, 8) &&
+           verifier.EndTable();
+  }
+  LidarEnvironmentT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(LidarEnvironmentT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<LidarEnvironment> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const LidarEnvironmentT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct LidarEnvironmentBuilder {
+  typedef LidarEnvironment Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_weather(bool weather) {
+    fbb_.AddElement<uint8_t>(LidarEnvironment::VT_WEATHER, static_cast<uint8_t>(weather), 1);
+  }
+  void add_sun(bool sun) {
+    fbb_.AddElement<uint8_t>(LidarEnvironment::VT_SUN, static_cast<uint8_t>(sun), 1);
+  }
+  void add_seed(uint32_t seed) {
+    fbb_.AddElement<uint32_t>(LidarEnvironment::VT_SEED, seed, 0);
+  }
+  void add_visibility_m(double visibility_m) {
+    fbb_.AddElement<double>(LidarEnvironment::VT_VISIBILITY_M, visibility_m, 0.0);
+  }
+  void add_clutter_scale(double clutter_scale) {
+    fbb_.AddElement<double>(LidarEnvironment::VT_CLUTTER_SCALE, clutter_scale, 1.0);
+  }
+  void add_sun_scale(double sun_scale) {
+    fbb_.AddElement<double>(LidarEnvironment::VT_SUN_SCALE, sun_scale, 1.0);
+  }
+  explicit LidarEnvironmentBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<LidarEnvironment> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<LidarEnvironment>(end);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<LidarEnvironment> CreateLidarEnvironment(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    bool weather = true,
+    bool sun = true,
+    uint32_t seed = 0,
+    double visibility_m = 0.0,
+    double clutter_scale = 1.0,
+    double sun_scale = 1.0) {
+  LidarEnvironmentBuilder builder_(_fbb);
+  builder_.add_sun_scale(sun_scale);
+  builder_.add_clutter_scale(clutter_scale);
+  builder_.add_visibility_m(visibility_m);
+  builder_.add_seed(seed);
+  builder_.add_sun(sun);
+  builder_.add_weather(weather);
+  return builder_.Finish();
+}
+
+struct LidarEnvironment::Traits {
+  using type = LidarEnvironment;
+  static auto constexpr Create = CreateLidarEnvironment;
+};
+
+::flatbuffers::Offset<LidarEnvironment> CreateLidarEnvironment(::flatbuffers::FlatBufferBuilder &_fbb, const LidarEnvironmentT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
 struct LidarConfigT : public ::flatbuffers::NativeTable {
   typedef LidarConfig TableType;
   bool enable = false;
@@ -2984,6 +3104,7 @@ struct LidarConfigT : public ::flatbuffers::NativeTable {
   std::string livox_pattern{};
   bool show_sensor_body = false;
   flightforge::wire::LidarBackend backend = flightforge::wire::LidarBackend::AUTO;
+  std::unique_ptr<flightforge::wire::LidarEnvironmentT> environment{};
   LidarConfigT() = default;
   LidarConfigT(const LidarConfigT &o);
   LidarConfigT(LidarConfigT&&) FLATBUFFERS_NOEXCEPT = default;
@@ -3009,7 +3130,8 @@ struct LidarConfig FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_LIVOX = 26,
     VT_LIVOX_PATTERN = 28,
     VT_SHOW_SENSOR_BODY = 30,
-    VT_BACKEND = 32
+    VT_BACKEND = 32,
+    VT_ENVIRONMENT = 34
   };
   bool enable() const {
     return GetField<uint8_t>(VT_ENABLE, 0) != 0;
@@ -3056,6 +3178,9 @@ struct LidarConfig FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   flightforge::wire::LidarBackend backend() const {
     return static_cast<flightforge::wire::LidarBackend>(GetField<uint8_t>(VT_BACKEND, 0));
   }
+  const flightforge::wire::LidarEnvironment *environment() const {
+    return GetPointer<const flightforge::wire::LidarEnvironment *>(VT_ENVIRONMENT);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -3075,6 +3200,8 @@ struct LidarConfig FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyString(livox_pattern()) &&
            VerifyField<uint8_t>(verifier, VT_SHOW_SENSOR_BODY, 1) &&
            VerifyField<uint8_t>(verifier, VT_BACKEND, 1) &&
+           VerifyOffset(verifier, VT_ENVIRONMENT) &&
+           verifier.VerifyTable(environment()) &&
            verifier.EndTable();
   }
   LidarConfigT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -3131,6 +3258,9 @@ struct LidarConfigBuilder {
   void add_backend(flightforge::wire::LidarBackend backend) {
     fbb_.AddElement<uint8_t>(LidarConfig::VT_BACKEND, static_cast<uint8_t>(backend), 0);
   }
+  void add_environment(::flatbuffers::Offset<flightforge::wire::LidarEnvironment> environment) {
+    fbb_.AddOffset(LidarConfig::VT_ENVIRONMENT, environment);
+  }
   explicit LidarConfigBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -3158,7 +3288,8 @@ inline ::flatbuffers::Offset<LidarConfig> CreateLidarConfig(
     bool livox = false,
     ::flatbuffers::Offset<::flatbuffers::String> livox_pattern = 0,
     bool show_sensor_body = false,
-    flightforge::wire::LidarBackend backend = flightforge::wire::LidarBackend::AUTO) {
+    flightforge::wire::LidarBackend backend = flightforge::wire::LidarBackend::AUTO,
+    ::flatbuffers::Offset<flightforge::wire::LidarEnvironment> environment = 0) {
   LidarConfigBuilder builder_(_fbb);
   builder_.add_fov_down(fov_down);
   builder_.add_fov_up(fov_up);
@@ -3166,6 +3297,7 @@ inline ::flatbuffers::Offset<LidarConfig> CreateLidarConfig(
   builder_.add_fov_left(fov_left);
   builder_.add_frequency(frequency);
   builder_.add_range_m(range_m);
+  builder_.add_environment(environment);
   builder_.add_livox_pattern(livox_pattern);
   builder_.add_mount(mount);
   builder_.add_vertical_rays(vertical_rays);
@@ -3199,7 +3331,8 @@ inline ::flatbuffers::Offset<LidarConfig> CreateLidarConfigDirect(
     bool livox = false,
     const char *livox_pattern = nullptr,
     bool show_sensor_body = false,
-    flightforge::wire::LidarBackend backend = flightforge::wire::LidarBackend::AUTO) {
+    flightforge::wire::LidarBackend backend = flightforge::wire::LidarBackend::AUTO,
+    ::flatbuffers::Offset<flightforge::wire::LidarEnvironment> environment = 0) {
   auto livox_pattern__ = livox_pattern ? _fbb.CreateString(livox_pattern) : 0;
   return flightforge::wire::CreateLidarConfig(
       _fbb,
@@ -3217,7 +3350,8 @@ inline ::flatbuffers::Offset<LidarConfig> CreateLidarConfigDirect(
       livox,
       livox_pattern__,
       show_sensor_body,
-      backend);
+      backend,
+      environment);
 }
 
 ::flatbuffers::Offset<LidarConfig> CreateLidarConfig(::flatbuffers::FlatBufferBuilder &_fbb, const LidarConfigT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -7349,6 +7483,63 @@ inline ::flatbuffers::Offset<EventCameraConfig> EventCameraConfig::Pack(::flatbu
 }
 
 
+inline bool operator==(const LidarEnvironmentT &lhs, const LidarEnvironmentT &rhs) {
+  return
+      (lhs.weather == rhs.weather) &&
+      (lhs.sun == rhs.sun) &&
+      (lhs.seed == rhs.seed) &&
+      (lhs.visibility_m == rhs.visibility_m) &&
+      (lhs.clutter_scale == rhs.clutter_scale) &&
+      (lhs.sun_scale == rhs.sun_scale);
+}
+
+inline bool operator!=(const LidarEnvironmentT &lhs, const LidarEnvironmentT &rhs) {
+    return !(lhs == rhs);
+}
+
+
+inline LidarEnvironmentT *LidarEnvironment::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::make_unique<LidarEnvironmentT>();
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void LidarEnvironment::UnPackTo(LidarEnvironmentT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = weather(); _o->weather = _e; }
+  { auto _e = sun(); _o->sun = _e; }
+  { auto _e = seed(); _o->seed = _e; }
+  { auto _e = visibility_m(); _o->visibility_m = _e; }
+  { auto _e = clutter_scale(); _o->clutter_scale = _e; }
+  { auto _e = sun_scale(); _o->sun_scale = _e; }
+}
+
+inline ::flatbuffers::Offset<LidarEnvironment> CreateLidarEnvironment(::flatbuffers::FlatBufferBuilder &_fbb, const LidarEnvironmentT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return LidarEnvironment::Pack(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<LidarEnvironment> LidarEnvironment::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const LidarEnvironmentT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const LidarEnvironmentT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _weather = _o->weather;
+  auto _sun = _o->sun;
+  auto _seed = _o->seed;
+  auto _visibility_m = _o->visibility_m;
+  auto _clutter_scale = _o->clutter_scale;
+  auto _sun_scale = _o->sun_scale;
+  return flightforge::wire::CreateLidarEnvironment(
+      _fbb,
+      _weather,
+      _sun,
+      _seed,
+      _visibility_m,
+      _clutter_scale,
+      _sun_scale);
+}
+
+
 inline bool operator==(const LidarConfigT &lhs, const LidarConfigT &rhs) {
   return
       (lhs.enable == rhs.enable) &&
@@ -7365,7 +7556,8 @@ inline bool operator==(const LidarConfigT &lhs, const LidarConfigT &rhs) {
       (lhs.livox == rhs.livox) &&
       (lhs.livox_pattern == rhs.livox_pattern) &&
       (lhs.show_sensor_body == rhs.show_sensor_body) &&
-      (lhs.backend == rhs.backend);
+      (lhs.backend == rhs.backend) &&
+      ((lhs.environment == rhs.environment) || (lhs.environment && rhs.environment && *lhs.environment == *rhs.environment));
 }
 
 inline bool operator!=(const LidarConfigT &lhs, const LidarConfigT &rhs) {
@@ -7388,7 +7580,8 @@ inline LidarConfigT::LidarConfigT(const LidarConfigT &o)
         livox(o.livox),
         livox_pattern(o.livox_pattern),
         show_sensor_body(o.show_sensor_body),
-        backend(o.backend) {
+        backend(o.backend),
+        environment((o.environment) ? new flightforge::wire::LidarEnvironmentT(*o.environment) : nullptr) {
 }
 
 inline LidarConfigT &LidarConfigT::operator=(LidarConfigT o) FLATBUFFERS_NOEXCEPT {
@@ -7407,6 +7600,7 @@ inline LidarConfigT &LidarConfigT::operator=(LidarConfigT o) FLATBUFFERS_NOEXCEP
   std::swap(livox_pattern, o.livox_pattern);
   std::swap(show_sensor_body, o.show_sensor_body);
   std::swap(backend, o.backend);
+  std::swap(environment, o.environment);
   return *this;
 }
 
@@ -7434,6 +7628,7 @@ inline void LidarConfig::UnPackTo(LidarConfigT *_o, const ::flatbuffers::resolve
   { auto _e = livox_pattern(); if (_e) _o->livox_pattern = _e->str(); }
   { auto _e = show_sensor_body(); _o->show_sensor_body = _e; }
   { auto _e = backend(); _o->backend = _e; }
+  { auto _e = environment(); if (_e) { if(_o->environment) { _e->UnPackTo(_o->environment.get(), _resolver); } else { _o->environment = std::unique_ptr<flightforge::wire::LidarEnvironmentT>(_e->UnPack(_resolver)); } } else if (_o->environment) { _o->environment.reset(); } }
 }
 
 inline ::flatbuffers::Offset<LidarConfig> CreateLidarConfig(::flatbuffers::FlatBufferBuilder &_fbb, const LidarConfigT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -7459,6 +7654,7 @@ inline ::flatbuffers::Offset<LidarConfig> LidarConfig::Pack(::flatbuffers::FlatB
   auto _livox_pattern = _o->livox_pattern.empty() ? 0 : _fbb.CreateString(_o->livox_pattern);
   auto _show_sensor_body = _o->show_sensor_body;
   auto _backend = _o->backend;
+  auto _environment = _o->environment ? CreateLidarEnvironment(_fbb, _o->environment.get(), _rehasher) : 0;
   return flightforge::wire::CreateLidarConfig(
       _fbb,
       _enable,
@@ -7475,7 +7671,8 @@ inline ::flatbuffers::Offset<LidarConfig> LidarConfig::Pack(::flatbuffers::FlatB
       _livox,
       _livox_pattern,
       _show_sensor_body,
-      _backend);
+      _backend,
+      _environment);
 }
 
 

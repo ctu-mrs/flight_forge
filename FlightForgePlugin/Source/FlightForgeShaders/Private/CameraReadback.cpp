@@ -43,17 +43,20 @@ void ResolveReadback_RenderThread(FCameraReadback& Slot)
 		else if (Slot.bLuma)
 		{
 			Slot.LumaPixels.SetNumUninitialized(W * H);
+			Slot.AlphaPixels.SetNumUninitialized(W * H);
 
 			for (int32 Row = 0; Row < H; ++Row)
 			{
-				float* DstRow = Slot.LumaPixels.GetData() + (int64)Row * W;
+				float* DstRow   = Slot.LumaPixels.GetData() + (int64)Row * W;
+				float* AlphaRow = Slot.AlphaPixels.GetData() + (int64)Row * W;
 
 				if (Slot.bLumaFloat32)
 				{
 					const FLinearColor* SrcRow = static_cast<const FLinearColor*>(Data) + (int64)Row * RowPitchInPixels;
 					for (int32 Col = 0; Col < W; ++Col)
 					{
-						DstRow[Col] = 0.2126f * SrcRow[Col].R + 0.7152f * SrcRow[Col].G + 0.0722f * SrcRow[Col].B;
+						DstRow[Col]   = 0.2126f * SrcRow[Col].R + 0.7152f * SrcRow[Col].G + 0.0722f * SrcRow[Col].B;
+						AlphaRow[Col] = SrcRow[Col].A;
 					}
 				}
 				else
@@ -61,7 +64,8 @@ void ResolveReadback_RenderThread(FCameraReadback& Slot)
 					const FFloat16Color* SrcRow = static_cast<const FFloat16Color*>(Data) + (int64)Row * RowPitchInPixels;
 					for (int32 Col = 0; Col < W; ++Col)
 					{
-						DstRow[Col] = 0.2126f * SrcRow[Col].R.GetFloat() + 0.7152f * SrcRow[Col].G.GetFloat() + 0.0722f * SrcRow[Col].B.GetFloat();
+						DstRow[Col]   = 0.2126f * SrcRow[Col].R.GetFloat() + 0.7152f * SrcRow[Col].G.GetFloat() + 0.0722f * SrcRow[Col].B.GetFloat();
+						AlphaRow[Col] = SrcRow[Col].A.GetFloat();
 					}
 				}
 			}

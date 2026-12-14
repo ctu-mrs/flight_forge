@@ -3,6 +3,7 @@
 #include "Algo/Sort.h"
 #include "Async/ParallelFor.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "RenderingThread.h"
 #include "TextureResource.h"
@@ -20,6 +21,19 @@ static TAutoConsoleVariable<int32> CVarEventParity(TEXT("ff.EventCamera.Parity")
 
 static TAutoConsoleVariable<int32> CVarEventMaxBufferMB(TEXT("ff.EventCamera.MaxBufferMB"), 256,
                                                         TEXT("per-frame event buffer guard; a frame that needs more is thinned evenly and reports the rest as dropped"));
+
+// 6 deg is about a blade's width at its tip, so consecutive poses overlap
+static TAutoConsoleVariable<int32> CVarPropSubstepsMax(TEXT("ff.EventCamera.PropSubsteps.Max"), 16,
+                                                       TEXT("renders per tick at most while known-rate propellers are in view; 0 or 1 renders once per tick"));
+
+static TAutoConsoleVariable<float> CVarPropSubstepsMaxAngle(TEXT("ff.EventCamera.PropSubsteps.MaxAngleDeg"), 6.0f,
+                                                            TEXT("propeller turn between two renders, which sets how many renders a tick needs"));
+
+static TAutoConsoleVariable<int32> CVarSupersample(TEXT("ff.EventCamera.Supersample"), 2,
+                                                   TEXT("renders k x k samples per pixel and averages their radiance before the log, so thin edges do not alias into events; 1 is off, at most 4"));
+
+static TAutoConsoleVariable<int32> CVarFlowMaxSamples(TEXT("ff.EventCamera.FlowMaxSamples"), 32,
+                                                      TEXT("samples along each pixel's ego-motion path that time its events inside a frame; 0 or 1 interpolates at the pixel alone"));
 
 UEventCamera::UEventCamera() : UCamera()
 {
@@ -43,9 +57,11 @@ void UEventCamera::BeginPlay()
 	RenderTarget2D->InitCustomFormat(640, 480, PF_FloatRGBA, true);
 	RenderTarget2D->bGPUSharedFlag = true;
 
-	SceneCaptureComponent2D->CaptureSource = SCS_SceneColorHDR;
+	// depth in alpha gives each pixel's ego-motion path; temporal AA would leave ghost events
+	SceneCaptureComponent2D->CaptureSource = SCS_SceneColorSceneDepth;
 	SceneCaptureComponent2D->TextureTarget = RenderTarget2D;
 	SceneCaptureComponent2D->ShowFlags.SetTemporalAA(false);
+	SceneCaptureComponent2D->ShowFlags.SetAntiAliasing(false);
 	SceneCaptureComponent2D->ShowFlags.SetMotionBlur(false);
 	SceneCaptureComponent2D->bAlwaysPersistRenderingState = true;
 	SceneCaptureComponent2D->bCaptureEveryFrame           = false;
@@ -77,7 +93,7 @@ void UEventCamera::BeginPlay()
 	event_camera_config_.UseSimTime           = true;
 	event_camera_config_.ThresholdSigma       = 0.03;
 	event_camera_config_.RefractoryPeriod     = 1e-4;
-	event_camera_config_.CutoffHz             = 300.0;
+	event_camera_config_.CutoffHz             = 3000.0;
 	event_camera_config_.LeakRateHz           = 0.1;
 	event_camera_config_.ShotNoiseRateHz      = 0.1;
 	event_camera_config_.HotPixelFraction     = 1e-4;
@@ -136,9 +152,10 @@ void UEventCamera::TickComponent(float DeltaTime, ELevelTick TickType, FActorCom
 	{
 		if (!bStreaming)
 		{
-			bStreaming   = true;
-			bNeedsSeed   = true;
-			bGuardLogged = false;
+			bStreaming      = true;
+			bNeedsSeed      = true;
+			bGuardLogged    = false;
+			PropLogKey      = -1;
 			UE_LOG(LogTemp, Log, TEXT("UEventCamera: stream on"));
 		}
 
@@ -178,6 +195,11 @@ void UEventCamera::UpdateCamera(bool isExternallyLocked, double stamp)
 		WaitForSlot(bParity);
 	}
 
+	if (EnsureTargetSize())
+	{
+		bNeedsSeed = true;
+	}
+
 	const FTransform Now = SceneCaptureComponent2D->GetComponentTransform();
 	bNeedsSeed           = bNeedsSeed || PoseJumped(Now);
 
@@ -194,25 +216,54 @@ void UEventCamera::UpdateCamera(bool isExternallyLocked, double stamp)
 		LastCount     = 0;
 		EventCapacity = 0;
 		LastFrameDt.store(0.0);
+		LastChangeDt.store(0.0);
 	}
 
-	SceneCaptureComponent2D->CaptureScene();
+	TArray<FPropellerSpin> Spins;
+	const int32            N = bNeedsSeed ? 1 : PropSubsteps(stamp - TPrev, Spins);
 
 	FEventGenParams Params = BuildParams(TPrev, stamp);
 	Params.bSeedState      = bNeedsSeed;
-
-	if (event_camera_config_.UseGpu)
+	if (!bNeedsSeed)
 	{
-		EnqueueGpuFrame(Params, TPrev, stamp);
+		EgoFlow(Params, LastCaptureTransform, Now, event_camera_config_.FOVAngle, CVarFlowMaxSamples.GetValueOnGameThread());
 	}
 
-	if (!event_camera_config_.UseGpu || bParity)
+	const bool                                      bCpu = !event_camera_config_.UseGpu || bParity;
+	TSharedPtr<FEventReadback, ESPMode::ThreadSafe> GpuSlot;
+	FCpuFrame                                       CpuFrame{{}, {}, TPrev, stamp, bParity, FrameIndex};
+
+	// the last sub-frame restores the end pose before any other capture this tick
+	for (int32 K = 0; K < N; ++K)
 	{
-		TSharedPtr<FCameraReadback, ESPMode::ThreadSafe> Slot = EnqueueReadback(RenderTarget2D, stamp, FVector::ZeroVector, false, false, false, true);
-		if (Slot)
+		const double SecondsBeforeEnd = stamp - SubStamp(TPrev, stamp, K + 1, N);
+		for (const FPropellerSpin& Spin : Spins)
 		{
-			CpuInflight.Add({Slot, TPrev, stamp, bParity, Params});
+			ARobotPawn::PosePropeller(Spin, SecondsBeforeEnd);
 		}
+
+		SceneCaptureComponent2D->CaptureScene();
+
+		const FEventGenParams Sub = N > 1 ? SubFrameParams(Params, TPrev, stamp, TimeEpoch, K, N) : Params;
+
+		if (event_camera_config_.UseGpu)
+		{
+			EnqueueGpuFrame(Sub, GpuSlot, TPrev, stamp);
+		}
+
+		if (bCpu)
+		{
+			if (TSharedPtr<FCameraReadback, ESPMode::ThreadSafe> Slot = EnqueueReadback(RenderTarget2D, stamp, FVector::ZeroVector, false, false, false, true))
+			{
+				CpuFrame.Slots.Add(Slot);
+				CpuFrame.Params.Add(Sub);
+			}
+		}
+	}
+
+	if (bCpu && CpuFrame.Slots.Num() == N)
+	{
+		CpuInflight.Add(MoveTemp(CpuFrame));
 	}
 
 	bNeedsSeed           = false;
@@ -261,6 +312,165 @@ bool UEventCamera::PoseJumped(const FTransform& Now) const
 
 //}
 
+/* PropSubsteps() //{ */
+
+namespace
+{
+bool BoundsInView(const FTransform& View, double TanH, double TanV, const FBoxSphereBounds& Bounds)
+{
+	const FVector P = View.InverseTransformPositionNoScale(Bounds.Origin);
+	const double  R = Bounds.SphereRadius;
+
+	return P.X > -R && FMath::Abs(P.Y) - P.X * TanH <= R * FMath::Sqrt(1.0 + TanH * TanH) && FMath::Abs(P.Z) - P.X * TanV <= R * FMath::Sqrt(1.0 + TanV * TanV);
+}
+}  // namespace
+
+int32 UEventCamera::PropSubstepCount(double MaxRateRadS, double Dt, double MaxAngleDeg, int32 MaxSubsteps)
+{
+	if (MaxSubsteps <= 1 || !(MaxRateRadS > 0.0) || !(Dt > 0.0))
+	{
+		return 1;
+	}
+	const double Needed = FMath::CeilToDouble(FMath::RadiansToDegrees(MaxRateRadS * Dt) / FMath::Max(MaxAngleDeg, 0.1));
+	return (int32)FMath::Clamp(Needed, 1.0, (double)MaxSubsteps);
+}
+
+int32 UEventCamera::PropSubsteps(double Dt, TArray<FPropellerSpin>& OutSpins)
+{
+	OutSpins.Reset();
+
+	const int32 MaxSubsteps = CVarPropSubstepsMax.GetValueOnGameThread();
+	UWorld*     World       = GetWorld();
+	if (MaxSubsteps <= 1 || Dt <= 0.0 || !World)
+	{
+		return 1;
+	}
+
+	int32 Unknown = 0;
+	for (TActorIterator<ARobotPawn> It(World); It; ++It)
+	{
+		Unknown += It->GetSpinningPropellers(OutSpins);
+	}
+
+	const FEventCameraConfig& C    = event_camera_config_;
+	const double              TanH = FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(C.FOVAngle, 1.0, 179.0)) * 0.5);
+	const double              TanV = TanH * C.Height / FMath::Max(C.Width, 1);
+	const FTransform          View = SceneCaptureComponent2D->GetComponentTransform();
+
+	double MaxRate = 0.0;
+	for (const FPropellerSpin& Spin : OutSpins)
+	{
+		if (BoundsInView(View, TanH, TanV, Spin.Component->Bounds))
+		{
+			MaxRate = FMath::Max(MaxRate, FMath::Abs(Spin.RateRadS));
+		}
+	}
+
+	const int32 N = PropSubstepCount(MaxRate, Dt, CVarPropSubstepsMaxAngle.GetValueOnGameThread(), MaxSubsteps);
+
+	if (const int64 Key = (int64)OutSpins.Num() << 32 | Unknown; Key != PropLogKey)
+	{
+		PropLogKey = Key;
+		if (Unknown > 0)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("UEventCamera: %d propellers turn at a rate only BP_DronePawn knows and are rendered once per tick; set propeller speeds to substep them"),
+			       Unknown);
+		}
+		UE_LOG(LogTemp, Log, TEXT("UEventCamera: %d propellers at known rates, up to %.0f rad/s in view, %d substeps"), OutSpins.Num(), MaxRate, N);
+	}
+	if (N <= 1)
+	{
+		OutSpins.Reset();
+	}
+	return N;
+}
+
+//}
+
+/* SubStamp() / SubFrameParams() //{ */
+
+double UEventCamera::SubStamp(double TPrev, double TCur, int32 K, int32 N)
+{
+	return K >= N ? TCur : TPrev + (TCur - TPrev) * K / N;
+}
+
+FEventGenParams UEventCamera::SubFrameParams(const FEventGenParams& Tick, double TPrev, double TCur, double Epoch, int32 K, int32 N)
+{
+	const auto Us = [Epoch](double T) { return static_cast<uint32>(static_cast<uint64>(FMath::Max(llround((T - Epoch) * 1e6), 0ll))); };
+
+	const double T0 = SubStamp(TPrev, TCur, K, N);
+	const double T1 = SubStamp(TPrev, TCur, K + 1, N);
+
+	FEventGenParams P = Tick;
+	P.Dt              = static_cast<float>(FMath::Max(T1 - T0, 0.0));
+	P.BaseUs          = Us(T0);
+	P.DtUs            = Us(T1) - P.BaseUs;
+	P.SubOffsetUs     = P.BaseUs - Tick.BaseUs;
+	P.FrameIndex      = Tick.FrameIndex ^ (static_cast<uint32>(K) * 0x9E3779B9u);
+	P.Budget          = Tick.Budget / N + (K == N - 1 ? Tick.Budget % N : 0);
+	P.bSeedState      = Tick.bSeedState && K == 0;
+	P.SubIndex        = K;
+	P.SubCount        = N;
+
+	// every sub-frame renders from the end pose, so the first one sees the whole tick's camera motion
+	P.FlowMaxSamples = K == 0 ? Tick.FlowMaxSamples : 0;
+	return P;
+}
+
+//}
+
+/* EgoFlow() //{ */
+
+void UEventCamera::EgoFlow(FEventGenParams& P, const FTransform& Prev, const FTransform& Cur, double FovDeg, int32 MaxSamples)
+{
+	const double  HalfTan = FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(FovDeg, 1.0, 179.0)) * 0.5);
+	const double  Focal   = 0.5 * P.Size.X / HalfTan;
+	const FQuat   Rel     = Prev.GetRotation().Inverse() * Cur.GetRotation();
+	const FVector T       = Prev.GetRotation().UnrotateVector(Cur.GetLocation() - Prev.GetLocation());
+	const FVector C0      = Rel.RotateVector(FVector::XAxisVector);
+	const FVector C1      = Rel.RotateVector(FVector::YAxisVector);
+	const FVector C2      = Rel.RotateVector(FVector::ZAxisVector);
+
+	P.FlowRowX       = FVector3f(C0.X, C1.X, C2.X);
+	P.FlowRowY       = FVector3f(C0.Y, C1.Y, C2.Y);
+	P.FlowRowZ       = FVector3f(C0.Z, C1.Z, C2.Z);
+	P.FlowT          = FVector3f(T);
+	P.FocalPx        = static_cast<float>(Focal);
+	P.InvFocalPx     = static_cast<float>(1.0 / Focal);
+	P.Principal      = FVector2f(0.5f * P.Size.X, 0.5f * P.Size.Y);
+	P.FlowMaxSamples = static_cast<uint32>(FMath::Max(MaxSamples, 0));
+}
+
+//}
+
+/* SupersampleFor() / EnsureTargetSize() //{ */
+
+int32 UEventCamera::SupersampleFor(int32 Width, int32 Height, int32 Wanted)
+{
+	int32 K = FMath::Clamp(Wanted, 1, 4);
+	while (K > 1 && (Width * K > MaxTargetSide || Height * K > MaxTargetSide))
+	{
+		--K;
+	}
+	return K;
+}
+
+bool UEventCamera::EnsureTargetSize()
+{
+	const FEventCameraConfig& C = event_camera_config_;
+	const int32               K = SupersampleFor(C.Width, C.Height, CVarSupersample.GetValueOnGameThread());
+
+	Supersample = K;
+	if (!RenderTarget2D || (RenderTarget2D->SizeX == C.Width * K && RenderTarget2D->SizeY == C.Height * K))
+	{
+		return false;
+	}
+	RenderTarget2D->ResizeTarget(C.Width * K, C.Height * K);
+	return true;
+}
+
+//}
+
 /* BuildParams() //{ */
 
 FEventGenParams UEventCamera::BuildParams(double TPrev, double TCur)
@@ -274,6 +484,8 @@ FEventGenParams UEventCamera::BuildParams(double TPrev, double TCur)
 	P.DtUs       = static_cast<uint32>(FMath::Max(llround((TCur - TPrev) * 1e6), 0ll));
 	P.FrameIndex = FrameIndex;
 	P.Seed       = C.Seed;
+
+	P.Supersample = static_cast<uint32>(Supersample);
 
 	P.ThresholdPos     = static_cast<float>(FMath::Max(C.ContrastThresholdPos, 0.01));
 	P.ThresholdNeg     = static_cast<float>(FMath::Max(C.ContrastThresholdNeg, 0.01));
@@ -326,7 +538,7 @@ FEventGenParams UEventCamera::BuildParams(double TPrev, double TCur)
 
 /* EnqueueGpuFrame() //{ */
 
-void UEventCamera::EnqueueGpuFrame(const FEventGenParams& Params, double TPrev, double TCur)
+void UEventCamera::EnqueueGpuFrame(const FEventGenParams& Params, TSharedPtr<FEventReadback, ESPMode::ThreadSafe>& Slot, double TPrev, double TCur)
 {
 	FTextureRenderTargetResource* Resource = RenderTarget2D ? RenderTarget2D->GameThread_GetRenderTargetResource() : nullptr;
 	if (!Resource)
@@ -334,11 +546,16 @@ void UEventCamera::EnqueueGpuFrame(const FEventGenParams& Params, double TPrev, 
 		return;
 	}
 
-	TSharedPtr<FEventReadback, ESPMode::ThreadSafe> Slot = MakeShared<FEventReadback, ESPMode::ThreadSafe>();
-	Slot->TPrev          = TPrev;
-	Slot->TCur           = TCur;
-	Slot->FrameIndex     = FrameIndex;
-	Slot->bBudgetIsGuard = Params.bBudgetIsGuard;
+	if (!Slot)
+	{
+		Slot                 = MakeShared<FEventReadback, ESPMode::ThreadSafe>();
+		Slot->TPrev          = TPrev;
+		Slot->TCur           = TCur;
+		Slot->FrameIndex     = FrameIndex;
+		Slot->SubCount       = Params.SubCount;
+		Slot->bBudgetIsGuard = Params.bBudgetIsGuard;
+		GpuInflight.Add(Slot);
+	}
 
 	TSharedPtr<FEventGpuState, ESPMode::ThreadSafe> State = GpuState;
 
@@ -347,8 +564,6 @@ void UEventCamera::EnqueueGpuFrame(const FEventGenParams& Params, double TPrev, 
 	    {
 		    FlightForgeEventGen::Dispatch_RenderThread(RHICmdList, Resource->GetRenderTargetTexture(), *State, Params, Slot);
 	    });
-
-	GpuInflight.Add(Slot);
 }
 
 //}
@@ -368,7 +583,7 @@ void UEventCamera::PumpInflight()
 			{
 				CompareParity(Slot->FrameIndex, Slot->Packed, true);
 			}
-			PublishFrame(Slot->Packed, Slot->Count, Slot->MaxLogChange, Slot->TPrev, Slot->TCur, Slot->bBudgetIsGuard);
+			PublishFrame(Slot->Packed, Slot->Count, Slot->MaxLogChange, Slot->TPrev, Slot->TCur, Slot->bBudgetIsGuard, Slot->SubCount);
 			GpuInflight.RemoveAt(0);
 			continue;
 		}
@@ -388,30 +603,32 @@ void UEventCamera::PumpInflight()
 
 	while (CpuInflight.Num() > 0)
 	{
-		const FCpuFrame                                  Frame = CpuInflight[0];
-		TSharedPtr<FCameraReadback, ESPMode::ThreadSafe> Slot  = Frame.Slot;
+		const FCpuFrame Frame = CpuInflight[0];
 
-		if (Slot->bCopied)
+		const int32 Pending = Frame.Slots.IndexOfByPredicate([](const TSharedPtr<FCameraReadback, ESPMode::ThreadSafe>& Slot) { return !Slot->bCopied; });
+		if (Pending != INDEX_NONE)
 		{
-			TArray<uint64> Packed;
-			uint32         Count        = 0;
-			float          MaxLogChange = 0.0f;
-			RunCpuModel(*Slot, Frame.Params, Packed, Count, MaxLogChange);
-
-			if (Frame.bCompare)
-			{
-				CompareParity(Frame.Params.FrameIndex, MoveTemp(Packed), false);
-			}
-			else
-			{
-				PublishFrame(Packed, Count, MaxLogChange, Frame.TPrev, Frame.TCur, Frame.Params.bBudgetIsGuard);
-			}
-			CpuInflight.RemoveAt(0);
-			continue;
+			RequestResolve(Frame.Slots[Pending]);
+			break;
 		}
 
-		RequestResolve(Slot);
-		break;
+		TArray<uint64> Packed;
+		uint32         Count        = 0;
+		float          MaxLogChange = 0.0f;
+		for (int32 K = 0; K < Frame.Slots.Num(); ++K)
+		{
+			RunCpuModel(*Frame.Slots[K], Frame.Params[K], Packed, Count, MaxLogChange);
+		}
+
+		if (Frame.bCompare)
+		{
+			CompareParity(Frame.FrameIndex, MoveTemp(Packed), false);
+		}
+		else
+		{
+			PublishFrame(Packed, Count, MaxLogChange, Frame.TPrev, Frame.TCur, Frame.Params[0].bBudgetIsGuard, Frame.Slots.Num());
+		}
+		CpuInflight.RemoveAt(0);
 	}
 }
 
@@ -517,7 +734,7 @@ void UEventCamera::DrainReadback()
 double UEventCamera::SuggestedTimestep(double CurrentDt, double MinDt) const
 {
 	const float  MaxChange = LastMaxLogChange.load();
-	const double Dt        = LastFrameDt.load();
+	const double Dt        = LastChangeDt.load();
 
 	if (!(MaxChange > 0.0f) || Dt <= 0.0 || !bStreaming)
 	{
@@ -618,6 +835,48 @@ float ThinKey(uint32 PixelKey, const FEventGenParams& P, uint32 Ordinal)
 	return Hash01(PixelKey, P.Seed ^ (P.FrameIndex * 0x27D4EB2Fu), 0x300u + Ordinal);
 }
 
+float BilinearLuma(const TArray<float>& Luma, const FIntPoint Size, float X, float Y) //{
+{
+	const float  Cx  = FMath::Clamp(X, 0.0f, (float)(Size.X - 1));
+	const float  Cy  = FMath::Clamp(Y, 0.0f, (float)(Size.Y - 1));
+	const float  Fx  = FMath::FloorToFloat(Cx);
+	const float  Fy  = FMath::FloorToFloat(Cy);
+	const float  Tx  = Cx - Fx;
+	const float  Ty  = Cy - Fy;
+	const int32  Ax  = (int32)Fx;
+	const int32  Ay  = (int32)Fy;
+	const int32  Bx  = FMath::Min(Ax + 1, Size.X - 1);
+	const int32  By  = FMath::Min(Ay + 1, Size.Y - 1);
+	const float  V00 = Luma[Ay * Size.X + Ax];
+	const float  V10 = Luma[Ay * Size.X + Bx];
+	const float  V01 = Luma[By * Size.X + Ax];
+	const float  V11 = Luma[By * Size.X + Bx];
+	const float  Top = V00 + (V10 - V00) * Tx;
+	const float  Bot = V01 + (V11 - V01) * Tx;
+	return Top + (Bot - Top) * Ty;
+} //}
+
+bool FlowStart(const FEventGenParams& P, uint32 X, uint32 Y, float InvZ, float& OutX, float& OutY) //{
+{
+	const float Ax = ((float)X + 0.5f - P.Principal.X) * P.InvFocalPx;
+	const float Ay = (P.Principal.Y - ((float)Y + 0.5f)) * P.InvFocalPx;
+	const float Qx = P.FlowRowX.X + P.FlowRowX.Y * Ax + P.FlowRowX.Z * Ay + P.FlowT.X * InvZ;
+	const float Qy = P.FlowRowY.X + P.FlowRowY.Y * Ax + P.FlowRowY.Z * Ay + P.FlowT.Y * InvZ;
+	const float Qz = P.FlowRowZ.X + P.FlowRowZ.Y * Ax + P.FlowRowZ.Z * Ay + P.FlowT.Z * InvZ;
+	OutX           = 0.0f;
+	OutY           = 0.0f;
+	if (!(Qx > 0.05f))
+	{
+		return false;
+	}
+	const float R     = DetRcp(Qx);
+	const float PrevX = P.Principal.X + P.FocalPx * Qy * R - 0.5f;
+	const float PrevY = P.Principal.Y - P.FocalPx * Qz * R - 0.5f;
+	OutX              = (float)X + ((float)X - PrevX);
+	OutY              = (float)Y + ((float)Y - PrevY);
+	return OutX >= -0.5f && OutY >= -0.5f && OutX <= (float)P.Size.X - 0.5f && OutY <= (float)P.Size.Y - 0.5f;
+} //}
+
 // LSD radix on 16-bit digits, skipping digits every key shares; a frame's offsets rarely need the top one
 void SortPacked(TArray<uint64>& Keys) //{
 {
@@ -669,19 +928,42 @@ void SortPacked(TArray<uint64>& Keys) //{
 } //}
 }  // namespace
 
+// appends, so a tick's sub-frames accumulate into one frame
 void UEventCamera::RunCpuModel(const FCameraReadback& Frame, const FEventGenParams& P, TArray<uint64>& OutPacked, uint32& OutCount, float& OutMaxLogChange)
 {
-	OutMaxLogChange = 0.0f;
-	OutCount        = 0;
-	OutPacked.Reset();
-
-	const FIntPoint Size      = Frame.Size;
+	const FIntPoint Size      = P.Size;
 	const int32     NumPixels = Size.X * Size.Y;
+	const int32     K         = (int32)P.Supersample;
+	const int32     FrameW    = Frame.Size.X;
 
-	if (NumPixels <= 0 || Frame.LumaPixels.Num() != NumPixels)
+	if (NumPixels <= 0 || K < 1 || Frame.Size != Size * K || Frame.LumaPixels.Num() != Frame.Size.X * Frame.Size.Y || Frame.AlphaPixels.Num() != Frame.LumaPixels.Num())
 	{
 		return;
 	}
+
+	TArray<float> PrepI;
+	TArray<float> PrepZ;
+	PrepI.SetNumUninitialized(NumPixels);
+	PrepZ.SetNumUninitialized(NumPixels);
+	const float InvArea = 1.0f / static_cast<float>(K * K);
+	ParallelFor(Size.Y, [&](int32 Y) {
+		for (int32 X = 0; X < Size.X; ++X)
+		{
+			float SumI    = 0.0f;
+			float SumInvZ = 0.0f;
+			for (int32 J = 0; J < K; ++J)
+			{
+				for (int32 I = 0; I < K; ++I)
+				{
+					const int32 Src = (Y * K + J) * FrameW + X * K + I;
+					SumI            = SumI + FMath::Max(Frame.LumaPixels[Src], 0.0f);
+					SumInvZ         = SumInvZ + DetRcp(FMath::Clamp(Frame.AlphaPixels[Src], 1.0f, 1e7f));
+				}
+			}
+			PrepI[Y * Size.X + X] = SumI * InvArea;
+			PrepZ[Y * Size.X + X] = SumInvZ * InvArea;
+		}
+	});
 
 	const bool bSeed = P.bSeedState || CpuStateSize != Size || CpuState.Num() != NumPixels;
 
@@ -693,7 +975,7 @@ void UEventCamera::RunCpuModel(const FCameraReadback& Frame, const FEventGenPara
 
 		for (int32 i = 0; i < NumPixels; ++i)
 		{
-			const float L   = DetLog(FMath::Max(Frame.LumaPixels[i], 0.0f) + P.LogEps);
+			const float L   = DetLog(PrepI[i] + P.LogEps);
 			CpuState[i]     = FVector4f(L, L, L, L);
 			CpuLastEvent[i] = P.BaseUs - P.RefractoryUs;
 		}
@@ -725,7 +1007,7 @@ void UEventCamera::RunCpuModel(const FCameraReadback& Frame, const FEventGenPara
 			const uint32 X = (uint32)(i % Size.X);
 			const uint32 Y = (uint32)(i / Size.X);
 
-			const float I       = FMath::Max(Frame.LumaPixels[i], 0.0f);
+			const float I       = PrepI[i];
 			const float Inten01 = FMath::Clamp(I, 0.0f, 1.0f);
 			const float L       = DetLog(I + P.LogEps);
 
@@ -733,85 +1015,129 @@ void UEventCamera::RunCpuModel(const FCameraReadback& Frame, const FEventGenPara
 			uint32       Ordinal  = 0;
 
 			auto Emit = [&](bool bPositive, uint32 Offset) {
-				Local.Add(PackEvent(X, Y, bPositive, Offset));
+				Local.Add(PackEvent(X, Y, bPositive, P.SubOffsetUs + Offset));
 				LocalThin.Add(ThinKey(PixelKey, P, Ordinal++));
 			};
 
-			FVector4f&  State = CpuState[i];
-			float       Ref   = State.X;
-			float       Lp1   = State.Y;
-			float       Lp2   = State.Z;
-			const float LPrev = State.W;
-
-			if (P.CutoffHz > 0.0f)
-			{
-				const float Alpha = 1.0f - DetExp(-6.283185307f * P.CutoffHz * (0.05f + 0.95f * Inten01) * P.Dt);
-				Lp1               = Lp1 + Alpha * (L - Lp1);
-				Lp2               = Lp2 + Alpha * (Lp1 - Lp2);
-			}
-			else
-			{
-				Lp1 = L;
-				Lp2 = L;
-			}
-			const float LCur = Lp2;
+			FVector4f&  State    = CpuState[i];
+			float       Ref      = State.X;
+			float       Lp1      = State.Y;
+			float       Lp2      = State.Z;
+			const float LRawPrev = State.W;
+			const float LStart   = Lp2;
 
 			Ref = Ref - P.LeakRateHz * P.ThresholdPos * P.Dt * (0.9f + 0.2f * Hash01(PixelKey, P.Seed, 1u));
 
 			const float Cpos = FMath::Max(P.ThresholdPos + P.ThresholdSigma * Gaussian(PixelKey, P.Seed, 2u), 0.01f);
 			const float Cneg = FMath::Max(P.ThresholdNeg + P.ThresholdSigma * Gaussian(PixelKey, P.Seed, 3u), 0.01f);
 
-			uint32 LastEv = CpuLastEvent[i];
-
-			const float dL = LCur - LPrev;
-			LocalMax       = FMath::Max(LocalMax, FMath::Abs(dL));
-
+			uint32 LastEv  = CpuLastEvent[i];
 			uint32 Emitted = 0;
 
-			if (dL > 0.0f)
-			{
-				const float InvDl = DetRcp(dL);
-				while (Emitted < MaxPerPixel)
+			auto Cross = [&](float LA, float LB, float S0, float Span) {
+				const float dL = LB - LA;
+				if (dL > 0.0f)
 				{
-					const float Next = Ref + Cpos;
-					if (Next > LCur)
+					const float InvDl = DetRcp(dL);
+					while (Emitted < MaxPerPixel)
 					{
-						break;
+						const float Next = Ref + Cpos;
+						if (Next > LB)
+						{
+							break;
+						}
+						Ref                = Next;
+						const float  Frac  = S0 + FMath::Clamp((Ref - LA) * InvDl, 0.0f, 1.0f) * Span;
+						const uint32 Off   = OffsetUs(Frac, P.DtUs);
+						const uint32 TUs   = P.BaseUs + Off;
+						if (TUs - LastEv >= P.RefractoryUs)
+						{
+							Emit(true, Off);
+							LastEv = TUs;
+						}
+						Emitted++;
 					}
-					Ref                = Next;
-					const float  Frac  = FMath::Clamp((Ref - LPrev) * InvDl, 0.0f, 1.0f);
-					const uint32 Off   = OffsetUs(Frac, P.DtUs);
-					const uint32 TUs   = P.BaseUs + Off;
-					if (TUs - LastEv >= P.RefractoryUs)
+				}
+				else if (dL < 0.0f)
+				{
+					const float InvDl = DetRcp(-dL);
+					while (Emitted < MaxPerPixel)
 					{
-						Emit(true, Off);
-						LastEv = TUs;
+						const float Next = Ref - Cneg;
+						if (Next < LB)
+						{
+							break;
+						}
+						Ref                = Next;
+						const float  Frac  = S0 + FMath::Clamp((LA - Ref) * InvDl, 0.0f, 1.0f) * Span;
+						const uint32 Off   = OffsetUs(Frac, P.DtUs);
+						const uint32 TUs   = P.BaseUs + Off;
+						if (TUs - LastEv >= P.RefractoryUs)
+						{
+							Emit(false, Off);
+							LastEv = TUs;
+						}
+						Emitted++;
 					}
-					Emitted++;
+				}
+			};
+
+			uint32 M      = 1;
+			float  StartX = (float)X;
+			float  StartY = (float)Y;
+			if (P.FlowMaxSamples > 1u && FlowStart(P, X, Y, PrepZ[i], StartX, StartY))
+			{
+				const float D = FMath::Min(FMath::Max(FMath::Abs((float)X - StartX), FMath::Abs((float)Y - StartY)), (float)P.FlowMaxSamples);
+				M             = FMath::Max((uint32)FMath::CeilToFloat(D), 1u);
+				if (M > 1u)
+				{
+					const float L0 = DetLog(BilinearLuma(PrepI, Size, StartX, StartY) + P.LogEps);
+					if (FMath::Abs(L0 - LRawPrev) > Cpos + Cneg)
+					{
+						M = 1;
+					}
 				}
 			}
-			else if (dL < 0.0f)
+			if (M == 1)
 			{
-				const float InvDl = DetRcp(-dL);
-				while (Emitted < MaxPerPixel)
-				{
-					const float Next = Ref - Cneg;
-					if (Next < LCur)
-					{
-						break;
-					}
-					Ref                = Next;
-					const float  Frac  = FMath::Clamp((LPrev - Ref) * InvDl, 0.0f, 1.0f);
-					const uint32 Off   = OffsetUs(Frac, P.DtUs);
-					const uint32 TUs   = P.BaseUs + Off;
-					if (TUs - LastEv >= P.RefractoryUs)
-					{
-						Emit(false, Off);
-						LastEv = TUs;
-					}
-					Emitted++;
-				}
+				StartX = (float)X;
+				StartY = (float)Y;
 			}
+
+			const float InvM  = M > 1u ? DetRcp((float)M) : 1.0f;
+			const float SubDt = P.Dt * InvM;
+			const float PathX = (float)X - StartX;
+			const float PathY = (float)Y - StartY;
+
+			for (uint32 m = 1; m <= M; ++m)
+			{
+				const float S0 = (float)(m - 1u) * InvM;
+				float       Im = I;
+				float       Lm = L;
+				if (m < M)
+				{
+					const float S = (float)m * InvM;
+					Im            = BilinearLuma(PrepI, Size, StartX + PathX * S, StartY + PathY * S);
+					Lm            = DetLog(Im + P.LogEps);
+				}
+
+				const float LA = Lp2;
+				if (P.CutoffHz > 0.0f)
+				{
+					const float Alpha = 1.0f - DetExp(-6.283185307f * P.CutoffHz * (0.05f + 0.95f * FMath::Clamp(Im, 0.0f, 1.0f)) * SubDt);
+					Lp1               = Lp1 + Alpha * (Lm - Lp1);
+					Lp2               = Lp2 + Alpha * (Lp1 - Lp2);
+				}
+				else
+				{
+					Lp1 = Lm;
+					Lp2 = Lm;
+				}
+
+				Cross(LA, Lp2, S0, InvM);
+			}
+			const float LCur = Lp2;
+			LocalMax         = FMath::Max(LocalMax, FMath::Abs(LCur - LStart));
 
 			if (Emitted >= MaxPerPixel)
 			{
@@ -847,7 +1173,7 @@ void UEventCamera::RunCpuModel(const FCameraReadback& Frame, const FEventGenPara
 				}
 			}
 
-			State           = FVector4f(Ref, Lp1, Lp2, LCur);
+			State           = FVector4f(Ref, Lp1, Lp2, L);
 			CpuLastEvent[i] = LastEv;
 		}
 	});
@@ -858,13 +1184,13 @@ void UEventCamera::RunCpuModel(const FCameraReadback& Frame, const FEventGenPara
 		Total += ChunkEvents[Chunk].Num();
 		OutMaxLogChange = FMath::Max(OutMaxLogChange, ChunkMax[Chunk]);
 	}
-	OutCount = Total;
+	OutCount += Total;
 
 	const bool  bThin  = Total > P.Budget;
 	const float Count  = (float)Total;
 	const float Budget = (float)P.Budget;
 
-	OutPacked.Reserve((int32)FMath::Min(Total, P.MaxEvents));
+	OutPacked.Reserve(OutPacked.Num() + (int32)FMath::Min(Total, P.MaxEvents));
 	for (int32 Chunk = 0; Chunk < NumChunks; ++Chunk)
 	{
 		for (int32 i = 0; i < ChunkEvents[Chunk].Num() && (uint32)OutPacked.Num() < P.MaxEvents; ++i)
@@ -881,7 +1207,7 @@ void UEventCamera::RunCpuModel(const FCameraReadback& Frame, const FEventGenPara
 
 /* PublishFrame() //{ */
 
-void UEventCamera::PublishFrame(TArray<uint64>& Packed, uint32 Count, float MaxLogChange, double TPrev, double TCur, bool bBudgetIsGuard)
+void UEventCamera::PublishFrame(TArray<uint64>& Packed, uint32 Count, float MaxLogChange, double TPrev, double TCur, bool bBudgetIsGuard, uint32 SubCount)
 {
 	SortPacked(Packed);
 
@@ -921,6 +1247,7 @@ void UEventCamera::PublishFrame(TArray<uint64>& Packed, uint32 Count, float MaxL
 
 	LastCount = Count;
 	LastFrameDt.store(Dt);
+	LastChangeDt.store(Dt / FMath::Max(SubCount, 1u));
 	LastMaxLogChange.store(MaxLogChange);
 }
 
@@ -949,11 +1276,7 @@ bool UEventCamera::SetEventCameraConfig(const FEventCameraConfig& Config)
 
 	SceneCaptureComponent2D->FOVAngle = Config.FOVAngle;
 
-	if (Config.Width > 0 && Config.Height > 0) {
-		RenderTarget2D->ResizeTarget(Config.Width, Config.Height);
-	} else {
-		UE_LOG(LogTemp, Warning, TEXT("Invalid dimensions for RenderTarget2D. Width and Height should be greater than 0."));
-	}
+	EnsureTargetSize();
 
 	CameraBufferCriticalSection->Unlock();
 

@@ -1956,6 +1956,7 @@ struct GetDaytimeResponseT : public ::flatbuffers::NativeTable {
   double hour = 0.0;
   bool animated = false;
   std::string sky{};
+  flightforge::wire::Weather weather = flightforge::wire::Weather::SUNNY;
 };
 
 struct GetDaytimeResponse FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -1965,7 +1966,8 @@ struct GetDaytimeResponse FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table
   enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
     VT_HOUR = 4,
     VT_ANIMATED = 6,
-    VT_SKY = 8
+    VT_SKY = 8,
+    VT_WEATHER = 10
   };
   double hour() const {
     return GetField<double>(VT_HOUR, 0.0);
@@ -1976,6 +1978,9 @@ struct GetDaytimeResponse FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table
   const ::flatbuffers::String *sky() const {
     return GetPointer<const ::flatbuffers::String *>(VT_SKY);
   }
+  flightforge::wire::Weather weather() const {
+    return static_cast<flightforge::wire::Weather>(GetField<uint8_t>(VT_WEATHER, 0));
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -1983,6 +1988,7 @@ struct GetDaytimeResponse FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table
            VerifyField<uint8_t>(verifier, VT_ANIMATED, 1) &&
            VerifyOffset(verifier, VT_SKY) &&
            verifier.VerifyString(sky()) &&
+           VerifyField<uint8_t>(verifier, VT_WEATHER, 1) &&
            verifier.EndTable();
   }
   GetDaytimeResponseT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -2003,6 +2009,9 @@ struct GetDaytimeResponseBuilder {
   void add_sky(::flatbuffers::Offset<::flatbuffers::String> sky) {
     fbb_.AddOffset(GetDaytimeResponse::VT_SKY, sky);
   }
+  void add_weather(flightforge::wire::Weather weather) {
+    fbb_.AddElement<uint8_t>(GetDaytimeResponse::VT_WEATHER, static_cast<uint8_t>(weather), 0);
+  }
   explicit GetDaytimeResponseBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -2018,10 +2027,12 @@ inline ::flatbuffers::Offset<GetDaytimeResponse> CreateGetDaytimeResponse(
     ::flatbuffers::FlatBufferBuilder &_fbb,
     double hour = 0.0,
     bool animated = false,
-    ::flatbuffers::Offset<::flatbuffers::String> sky = 0) {
+    ::flatbuffers::Offset<::flatbuffers::String> sky = 0,
+    flightforge::wire::Weather weather = flightforge::wire::Weather::SUNNY) {
   GetDaytimeResponseBuilder builder_(_fbb);
   builder_.add_hour(hour);
   builder_.add_sky(sky);
+  builder_.add_weather(weather);
   builder_.add_animated(animated);
   return builder_.Finish();
 }
@@ -2035,13 +2046,15 @@ inline ::flatbuffers::Offset<GetDaytimeResponse> CreateGetDaytimeResponseDirect(
     ::flatbuffers::FlatBufferBuilder &_fbb,
     double hour = 0.0,
     bool animated = false,
-    const char *sky = nullptr) {
+    const char *sky = nullptr,
+    flightforge::wire::Weather weather = flightforge::wire::Weather::SUNNY) {
   auto sky__ = sky ? _fbb.CreateString(sky) : 0;
   return flightforge::wire::CreateGetDaytimeResponse(
       _fbb,
       hour,
       animated,
-      sky__);
+      sky__,
+      weather);
 }
 
 ::flatbuffers::Offset<GetDaytimeResponse> CreateGetDaytimeResponse(::flatbuffers::FlatBufferBuilder &_fbb, const GetDaytimeResponseT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -5760,7 +5773,8 @@ inline bool operator==(const GetDaytimeResponseT &lhs, const GetDaytimeResponseT
   return
       (lhs.hour == rhs.hour) &&
       (lhs.animated == rhs.animated) &&
-      (lhs.sky == rhs.sky);
+      (lhs.sky == rhs.sky) &&
+      (lhs.weather == rhs.weather);
 }
 
 inline bool operator!=(const GetDaytimeResponseT &lhs, const GetDaytimeResponseT &rhs) {
@@ -5780,6 +5794,7 @@ inline void GetDaytimeResponse::UnPackTo(GetDaytimeResponseT *_o, const ::flatbu
   { auto _e = hour(); _o->hour = _e; }
   { auto _e = animated(); _o->animated = _e; }
   { auto _e = sky(); if (_e) _o->sky = _e->str(); }
+  { auto _e = weather(); _o->weather = _e; }
 }
 
 inline ::flatbuffers::Offset<GetDaytimeResponse> CreateGetDaytimeResponse(::flatbuffers::FlatBufferBuilder &_fbb, const GetDaytimeResponseT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -5793,11 +5808,13 @@ inline ::flatbuffers::Offset<GetDaytimeResponse> GetDaytimeResponse::Pack(::flat
   auto _hour = _o->hour;
   auto _animated = _o->animated;
   auto _sky = _o->sky.empty() ? 0 : _fbb.CreateString(_o->sky);
+  auto _weather = _o->weather;
   return flightforge::wire::CreateGetDaytimeResponse(
       _fbb,
       _hour,
       _animated,
-      _sky);
+      _sky,
+      _weather);
 }
 
 

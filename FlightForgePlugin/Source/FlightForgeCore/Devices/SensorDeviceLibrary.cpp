@@ -372,7 +372,7 @@ static TArray<FSensorDeviceSpec> BuildRegistry()
 		FDeviceSensorEntry Event;
 		Event.Type      = SensorType::EVENT_CAMERA;
 		// docs.inivation.com davis346: 12 MEPS arbitrated readout, 14.3 % ON / 22.5 % OFF median contrast
-		Event.Configure = [](USensor* S, const FVector& O, const FRotator& R) { ConfigureEvent(S, O, R, 70, 346, 260, {0.143, 0.225, 0.04, 1e-4, 200.0, 12e6}); };
+		Event.Configure = [](USensor* S, const FVector& O, const FRotator& R) { ConfigureEvent(S, O, R, 70, 346, 260, {0.143, 0.225, 0.04, 1e-4, 3000.0, 12e6}); };
 		D.Sensors.Add(Event);
 
 		Devices.Add(D);
@@ -388,7 +388,8 @@ static TArray<FSensorDeviceSpec> BuildRegistry()
 		FDeviceSensorEntry Event;
 		Event.Type      = SensorType::EVENT_CAMERA;
 		// Sony IMX636: 1.06 Geps readout, 25 % nominal contrast; past its rate the ERC drops events spatially and temporally
-		Event.Configure = [](USensor* S, const FVector& O, const FRotator& R) { ConfigureEvent(S, O, R, 70, 1280, 720, {0.25, 0.25, 0.03, 2e-5, 1000.0, 1.06e9}); };
+		// IMX636 brief: <100 us pixel latency at 1 klux, i.e. two poles at 1/(pi * 100 us)
+		Event.Configure = [](USensor* S, const FVector& O, const FRotator& R) { ConfigureEvent(S, O, R, 70, 1280, 720, {0.25, 0.25, 0.03, 2e-5, 3200.0, 1.06e9}); };
 		D.Sensors.Add(Event);
 
 		Devices.Add(D);
@@ -404,7 +405,8 @@ static TArray<FSensorDeviceSpec> BuildRegistry()
 		FDeviceSensorEntry Event;
 		Event.Type      = SensorType::EVENT_CAMERA;
 		// 25 % nominal contrast; readout limit unpublished, so no ceiling, the rest are the generic defaults
-		Event.Configure = [](USensor* S, const FVector& O, const FRotator& R) { ConfigureEvent(S, O, R, 70, 320, 320, {0.25, 0.25, 0.03, 1e-4, 300.0, 0.0}); };
+		// GenX320 brief: <150 us pixel latency at 1 klux
+		Event.Configure = [](USensor* S, const FVector& O, const FRotator& R) { ConfigureEvent(S, O, R, 70, 320, 320, {0.25, 0.25, 0.03, 1e-4, 2100.0, 0.0}); };
 		D.Sensors.Add(Event);
 
 		Devices.Add(D);

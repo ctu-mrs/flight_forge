@@ -125,6 +125,7 @@ table GetDaytimeResponse {
   hour: double;  // since midnight, 0-24; NaN on a world lit by its own lights until set_daytime
   animated: bool;
   sky: string;  // ultra_dynamic_sky, sun_sky or lights
+  weather: Weather;  // the last set_weather, SUNNY until then
 }
 
 enum GraphicsQuality : ubyte {

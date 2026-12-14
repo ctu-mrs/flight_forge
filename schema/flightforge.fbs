@@ -86,6 +86,7 @@ union RequestBody {
   GetDaytimeRequest,
   GetViewportImageRequest,
   ListWorldsRequest,
+  SetPropellerColorRequest,
 }
 
 // members are append-only, as for RequestBody; ops that return nothing answer NONE

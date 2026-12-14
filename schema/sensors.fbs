@@ -217,6 +217,16 @@ enum LidarBackend : ubyte {
   GPU = 2,  // ray tracing against visible geometry
 }
 
+// the sim's weather and sun acting on the returns; weather and solar points carry class 250 and 251
+table LidarEnvironment {
+  weather: bool = true;  // extinction, particle returns and range noise from the sim's weather
+  sun: bool = true;  // solar background, glare and blinding near the sun
+  seed: uint;
+  visibility_m: double;  // m, 0 takes it from the sim's weather
+  clutter_scale: double = 1;
+  sun_scale: double = 1;
+}
+
 table LidarConfig {
   enable: bool;
   show_beams: bool;
@@ -233,6 +243,7 @@ table LidarConfig {
   livox_pattern: string;  // Content/Lidar/<name>.ffpat stem, empty for none
   show_sensor_body: bool;
   backend: LidarBackend;
+  environment: LidarEnvironment;  // absent: every effect on with the defaults
 }
 
 table GetRgbCameraConfigRequest {}
