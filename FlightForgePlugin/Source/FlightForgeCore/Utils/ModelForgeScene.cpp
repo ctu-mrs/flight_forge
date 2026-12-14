@@ -141,3 +141,53 @@ bool ModelForgeScene::PlacedStart(UWorld* World, FVector& OutGround)
 }
 
 /* //} */
+
+/* SceneState() //{ */
+
+FString ModelForgeScene::SceneState(UWorld* World, bool& bOutReady)
+{
+	bOutReady = false;
+	UClass* Class = LoaderClass();
+	if (!World || !Class)
+	{
+		return {};
+	}
+	const FStrProperty* Folder    = FindFProperty<FStrProperty>(Class, TEXT("SceneFolder"));
+	UFunction*          GetState  = Class->FindFunctionByName(TEXT("GetState"));
+	UFunction*          HasStart  = Class->FindFunctionByName(TEXT("HasPlayerStart"));
+	UFunction*          IsPlaced  = Class->FindFunctionByName(TEXT("IsPlayerPlaced"));
+	if (!Folder || !GetState)
+	{
+		return {};
+	}
+	constexpr uint8 Loading = 1;  // EModelForgeSceneState: Empty, Loading, Ready, Failed
+	constexpr uint8 Ready   = 2;
+	for (TActorIterator<AActor> It(World, Class); It; ++It)
+	{
+		struct
+		{
+			uint8 ReturnValue = 0;
+		} State;
+		It->ProcessEvent(GetState, &State);
+		if (State.ReturnValue != Loading && State.ReturnValue != Ready)
+		{
+			continue;
+		}
+		bool bPlaced = true;
+		if (HasStart && IsPlaced)
+		{
+			struct
+			{
+				bool ReturnValue = false;
+			} Has, Placed;
+			It->ProcessEvent(HasStart, &Has);
+			It->ProcessEvent(IsPlaced, &Placed);
+			bPlaced = !Has.ReturnValue || Placed.ReturnValue;
+		}
+		bOutReady = State.ReturnValue == Ready && bPlaced;
+		return Folder->GetPropertyValue_InContainer(*It);
+	}
+	return {};
+}
+
+/* //} */

@@ -47,6 +47,10 @@ public:
 	/* game thread //{ */
 
 	void AttachGameMode(AFlightForgeGameModeBase* InGameMode);
+
+	// a ModelForge scene loaded at runtime into the attached world: list_worlds reports it loading until ready (game thread)
+
+	void SetModelForgeScene(const FString& Folder, bool bReady);
 	void DetachGameMode(AFlightForgeGameModeBase* InGameMode, TFunctionRef<void()> Pump);
 
 	void RegisterRobot(ARobotPawn* Pawn);
@@ -148,6 +152,8 @@ private:
 
 	// guarded by GameModeMutex
 	FString AttachedWorld;
+	FString ModelForgeFolder;  // a ModelForge scene in the attached world (loaded at runtime), empty: none
+	bool    bModelForgeReady = false;
 	uint64  AttachCount = 0;
 	FString SwitchTarget;
 	FString SwitchFailure;

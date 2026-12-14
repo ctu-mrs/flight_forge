@@ -294,11 +294,59 @@ int32 USegmentationTagger::ClassOf(const AActor* Actor, const UPrimitiveComponen
 			return *Explicit;
 		}
 	}
+	if (const int32 Tagged = ClassFromComponentTag(Component))
+	{
+		return Tagged;
+	}
 	if (const FSegmentationTagRule* Rule = FindRule(Actor, Component))
 	{
 		return Rule->Stencil;
 	}
 	return ClassFromFolder(MeshAssetPath(Component));
+}
+
+int32 USegmentationTagger::ClassFromComponentTag(const UPrimitiveComponent* Component, FString* OutPath) const
+{
+	if (!Component)
+	{
+		return 0;
+	}
+	for (const FName& Tag : Component->ComponentTags)
+	{
+		const FString S = Tag.ToString();
+		if (!S.StartsWith(TEXT("class:"), ESearchCase::IgnoreCase))
+		{
+			continue;
+		}
+		FString Path = S.Mid(6).TrimStartAndEnd().ToLower();
+		if (Path.IsNumeric())
+		{
+			const int32 Id = FCString::Atoi(*Path);
+			if (ClassesById.Contains(Id))
+			{
+				if (OutPath)
+				{
+					*OutPath = Path;
+				}
+				return Id;
+			}
+			continue;
+		}
+		while (!Path.IsEmpty())  // the path, else its nearest ancestor in the tree
+		{
+			if (const int32* Known = IdByPath.Find(Path))
+			{
+				if (OutPath)
+				{
+					*OutPath = Path;
+				}
+				return *Known;
+			}
+			int32 Slash = INDEX_NONE;
+			Path = Path.FindLastChar(TEXT('/'), Slash) ? Path.Left(Slash) : FString();
+		}
+	}
+	return 0;
 }
 
 void USegmentationTagger::SetExplicitClass(const AActor* Actor, const int32 Class)
@@ -331,6 +379,11 @@ FString USegmentationTagger::ClassSourceOf(const AActor* Actor, const UPrimitive
 		{
 			return TEXT("explicit");
 		}
+	}
+	FString TagPath;
+	if (ClassFromComponentTag(Component, &TagPath) > 0)
+	{
+		return TEXT("tag:") + TagPath;
 	}
 	if (const FSegmentationTagRule* Rule = FindRule(Actor, Component))
 	{
@@ -415,6 +468,10 @@ int32 USegmentationTagger::CachedClassOf(const AActor* Actor, const UPrimitiveCo
 	}
 	uint32 TagsHash = Actor->Tags.Num();
 	for (const FName& Tag : Actor->Tags)
+	{
+		TagsHash = HashCombineFast(TagsHash, GetTypeHash(Tag));
+	}
+	for (const FName& Tag : Component->ComponentTags)  // "class:<path>" (ClassFromComponentTag)
 	{
 		TagsHash = HashCombineFast(TagsHash, GetTypeHash(Tag));
 	}

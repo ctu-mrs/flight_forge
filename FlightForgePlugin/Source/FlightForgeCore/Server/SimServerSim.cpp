@@ -322,7 +322,14 @@ void FSimServer::ListWorlds(const ffw::Request& Request, FWireReply& Reply)
 	{
 		std::lock_guard<std::mutex> Lock(GameModeMutex);
 		Loading = SwitchTarget;
-		if (Loading.IsEmpty() && AttachedWorld != TEXT("/Engine/Maps/Entry"))
+		// Entry is a transit world, except when a ModelForge scene was loaded into it at runtime (the main menu puts
+		// them there): then it is loading until the scene is ready for robots, and the current world after
+		const bool bModelForge = AttachedWorld == TEXT("/Engine/Maps/Entry") && !ModelForgeFolder.IsEmpty();
+		if (Loading.IsEmpty() && bModelForge && !bModelForgeReady)
+		{
+			Loading = TEXT("ModelForge scene ") + ModelForgeFolder;
+		}
+		else if (Loading.IsEmpty() && (AttachedWorld != TEXT("/Engine/Maps/Entry") || bModelForge))
 		{
 			Current = AttachedWorld;
 		}
