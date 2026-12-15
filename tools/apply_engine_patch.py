@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-# Exports the Nanite id pass's Renderer declarations, keeps Lumen cards around every view, shares radiance caches across share-origin views, reports a hung Vulkan GPU. Usage: tools/apply_engine_patch.py <engine root> [--check | --revert]
+# Exports the Nanite id pass's Renderer declarations, keeps Lumen cards around every view, shares radiance caches across share-origin views, reports a hung Vulkan GPU, stops the notification focus loop on Linux. Usage: tools/apply_engine_patch.py <engine root> [--check | --revert]
 import json, os, sys
 
 SUPPORTED = (5, 7)
 MACRO = "RENDERER_API "
 MARKER = os.path.join("Engine", "Build", "FlightForgeEnginePatch.json")
 RENDERER = os.path.join("Engine", "Source", "Runtime", "Renderer", "Private")
-FEATURES = ["nanite_ids", "lumen_view_origins", "shared_radiance_cache", "vulkan_gpu_timeout"]
+FEATURES = ["nanite_ids", "lumen_view_origins", "shared_radiance_cache", "vulkan_gpu_timeout", "linux_notification_focus"]
 VULKAN_SUBMISSION = os.path.join("..", "..", "VulkanRHI", "Private", "VulkanSubmission.cpp")
+LINUX_APPLICATION = os.path.join("..", "..", "ApplicationCore", "Private", "Linux", "LinuxApplication.cpp")
 
 EXPORTS = {
     "Nanite/NaniteCullRaster.h": [
@@ -51,6 +52,12 @@ REPLACEMENTS = {
 # multi-line edits: (plain, patched); an insertion keeps its anchor inside the patched text
 FRAME_INDEX = "\t\t\t\tPassParameters->FrameNumber = View.ViewState ? View.ViewState->GetFrameIndex() : View.Family->FrameNumber;\n"
 SHARED_FRAME_INDEX = "\t\t\t\tPassParameters->FrameNumber = RadianceCacheFrameIndex(View);\n"
+RAISE_NOTIFICATIONS_HEAD = "void FLinuxApplication::RaiseNotificationWindows(const TSharedPtr< FLinuxWindow >& ParentWindow)\n{\n"
+RAISE_NOTIFICATIONS_LOOP = (
+    "\t// Raise notification windows above everything except for modal windows\n"
+    "\tfor (int32 WindowIndex=0; WindowIndex < NotificationWindows.Num(); ++WindowIndex)\n\t{\n"
+    "\t\tTSharedRef< FLinuxWindow > NotificationWindow = NotificationWindows[WindowIndex];\n\n"
+    "\t\tif(!ParentWindow->IsModalWindow())\n\t\t{\n\t\t\tSDL_RaiseWindow(NotificationWindow->GetHWnd());\n\t\t}\n\t}\n")
 BLOCKS = {
     "ScenePrivate.h": [
         ("/**\n * The scene manager's private implementation of persistent view state.\n",
@@ -143,6 +150,21 @@ BLOCKS = {
          "\t\t\t\tGIsGPUCrashed = true;\n"
          "\t\t\t\tTerminateOnGPUCrash(TEXT(\"r.Vulkan.GPUTimeoutSeconds\"));\n\t\t\t}\n\n"
          "\t\t\t// Some work completed and we made progress, or we stopped waiting because of CPUTimelineSemaphore\n"),
+    ],
+    # i3 focuses a raised window: with two notifications every focus event raised both again, doubling the events until Xorg and the editor stalled for minutes
+    LINUX_APPLICATION: [
+        ("\t\t\tCurrentFocusWindow = CurrentEventWindow;\n\n"
+         "\t\t\tif (NotificationWindows.Num() > 0)\n\t\t\t{\n\t\t\t\tRaiseNotificationWindows(CurrentEventWindow);\n\t\t\t}\n",
+         "\t\t\tCurrentFocusWindow = CurrentEventWindow;\n\n"
+         "\t\t\t// Don't raise the notification windows here. Window managers such as i3 give focus to a raised window, so\n"
+         "\t\t\t// every notification would gain focus and raise all the others again, flooding the X server with events.\n"),
+        (RAISE_NOTIFICATIONS_HEAD + RAISE_NOTIFICATIONS_LOOP + "}\n",
+         RAISE_NOTIFICATIONS_HEAD
+         + "\t// Only change the stacking order, notifications must not request activation\n"
+         "\tconst bool bActivate = SDL_GetHintBoolean(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, true);\n"
+         "\tSDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, \"0\");\n\n"
+         + RAISE_NOTIFICATIONS_LOOP
+         + "\n\tSDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, bActivate ? \"1\" : \"0\");\n}\n"),
     ],
 }
 
